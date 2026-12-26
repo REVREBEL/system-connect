@@ -23,6 +23,8 @@ dist/
 # Logs
 logs/
 *.log
+# SYS-11 validation evidence logs are intentionally committed (redacted transcripts)
+!test/sys11-oauth-validation/traces/*.log
 
 # Coverage directory used by tools like istanbul
 coverage/

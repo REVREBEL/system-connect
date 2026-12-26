@@ -1,0 +1,9 @@
+HTTP/2 302 
+date: Sat, 26 Dec 2026 15:39:46 GMT
+content-length: 0
+location: https://revrebel.cloudflareaccess.com/cdn-cgi/access/login/sys11-mcp-probe.revrebel.workers.dev?kid=5c870ab67e51daa5facceeebdcb40af56f2875432c6eab8a43171aaeb75214a7&meta=<redacted-signed-jwt>
+referrer-policy: strict-origin-when-cross-origin
+cf-version: e89cc99a
+server: cloudflare
+cf-ray: a7012e1f29514120-SEA
+

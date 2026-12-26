@@ -1,0 +1,1 @@
+{"error":"invalid_token","error_description":"Missing or invalid access token","resource_metadata":"https://sys11-mcp-probe.revrebel.workers.dev/.well-known/cloudflare-access-protected-resource/"}

@@ -1,0 +1,21 @@
+{
+  "probe": "B-confidential-basic-localhost",
+  "http_status": 201,
+  "client_id": "057e7718-92a1-4500-ae5a-f4e6cf7f5d1f",
+  "client_id_issued_at": 1798299415,
+  "token_endpoint_auth_method": "client_secret_basic",
+  "redirect_uris": [
+    "http://localhost:33419/callback"
+  ],
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "client_secret_present": true,
+  "client_secret_issued_at": null,
+  "errors": null,
+  "client_id_issued_at_note": null
+}

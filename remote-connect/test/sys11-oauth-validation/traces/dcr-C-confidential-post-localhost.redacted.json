@@ -1,0 +1,21 @@
+{
+  "probe": "C-confidential-post-localhost",
+  "http_status": 201,
+  "client_id": "4145d073-fa20-428e-902e-621d256a7db2",
+  "client_id_issued_at": 1798299415,
+  "token_endpoint_auth_method": "client_secret_post",
+  "redirect_uris": [
+    "http://localhost:33420/callback"
+  ],
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "client_secret_present": true,
+  "client_secret_issued_at": null,
+  "errors": null,
+  "client_id_issued_at_note": null
+}

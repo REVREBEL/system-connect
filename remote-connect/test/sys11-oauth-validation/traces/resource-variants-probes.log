@@ -1,0 +1,32 @@
+=== resource-identifier variant probes (recorded live run, 2026-12-26T16:5xZ) ===
+Reproduced by: ../resource-variants-probes.sh
+App: https://sys11-mcp-probe.revrebel.workers.dev (deleted after validation)
+Confidential client D: bound to https://vertexaisearch.cloud.google.com/oauth-redirect
+
+P-R1: authz with PATH-SCOPED resource (…/mcp), client D + S256 PKCE
+  HTTP 302
+  Location: https://revrebel.cloudflareaccess.com/cdn-cgi/access/login/sys11-mcp-probe.revrebel.workers.dev?kid=…&meta=<redacted-signed-jwt>
+  CONCLUSION: path-scoped resource resolves to the Access app (accepted; IdP login reached).
+
+P-R2: POST /mcp with NO token
+  HTTP/2 401
+  www-authenticate: Bearer realm="OAuth", error="invalid_token", error_description="Missing or invalid access token", resource_metadata="https://sys11-mcp-probe.revrebel.workers.dev/.well-known/cloudflare-access-protected-resource/mcp"
+  CONCLUSION: 401 challenge shape for MCP clients; resource_metadata URL is path-scoped and Cloudflare-namespaced.
+
+P-R3: POST /mcp with garbage bearer token (oauth:garbage123)
+  HTTP/2 401
+  www-authenticate: Bearer realm="OAuth", error="invalid_token", error_description="Missing or invalid access token", resource_metadata="…/cloudflare-access-protected-resource/mcp"
+  CONCLUSION: invalid tokens get the same challenge shape (error="invalid_token", not "expired_token").
+
+P-R4: authz with TRAILING-SLASH resource (…/)
+  HTTP 302
+  Location: login page (same as P-R1)
+  CONCLUSION: trailing-slash resource accepted (AS normalizes resource identifiers).
+
+Context — token response normalization (from refresh/exchange probes):
+  The token response echoes `resource` with a trailing slash even when the
+  authorization request used the bare domain, e.g. requested
+  https://sys11-mcp-probe.revrebel.workers.dev → echoed
+  https://sys11-mcp-probe.revrebel.workers.dev/ .
+  Strict clients comparing the echo to a configured value (e.g. the MCP
+  Server URL …/mcp) may see a mismatch; see docs/managed-oauth-validation.md §8.1.

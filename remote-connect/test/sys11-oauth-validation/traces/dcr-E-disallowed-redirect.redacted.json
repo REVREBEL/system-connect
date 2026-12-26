@@ -1,0 +1,14 @@
+{
+  "probe": "E-disallowed-redirect",
+  "http_status": 400,
+  "client_id": null,
+  "client_id_issued_at": null,
+  "token_endpoint_auth_method": null,
+  "redirect_uris": null,
+  "grant_types": null,
+  "response_types": null,
+  "client_secret_present": false,
+  "client_secret_issued_at": null,
+  "errors": null,
+  "client_id_issued_at_note": null
+}

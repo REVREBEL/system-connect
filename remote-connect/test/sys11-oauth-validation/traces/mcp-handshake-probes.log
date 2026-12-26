@@ -1,0 +1,27 @@
+=== MCP handshake + expired-token probes (recorded live run, 2026-12-26T17:0xZ) ===
+Context: real authorization-code flow completed by operator (capture listener on
+http://localhost:33418/callback, public client A). Exchange results in exchange-probes.log.
+These probes simulated a real MCP client (Gemini-shaped requests) against the protected app.
+
+TEST A: POST /mcp with EXPIRED access token (issued 16:17Z, 5m lifetime)
+  Headers: Authorization: Bearer <expired>, Accept: application/json, text/event-stream
+  HTTP/2 401
+  www-authenticate: Bearer realm="OAuth", error="invalid_token", error_description="Missing or invalid access token", resource_metadata="…/cloudflare-access-protected-resource/mcp"
+  CONCLUSION: expired tokens receive the standard 401 challenge (no separate expired_token error code).
+
+REFRESH (Gemini-shaped, no resource parameter, public client):
+  POST /token grant_type=refresh_token refresh_token=<rt> client_id=<A>
+  HTTP 200 — keys: access_token,expires_in,refresh_token,resource,scope,token_type
+  CONCLUSION: refresh without `resource` succeeds; new token pair issued.
+
+TEST E: full MCP StreamableHTTP handshake with fresh token:
+  E1 POST /mcp initialize (protocolVersion 2025-06-18)
+     HTTP/2 200, mcp-session-id: <uuid>
+     body: [{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"sys11-mcp-probe","version":"0.1.0"}}}]
+  E2 POST /mcp notifications/initialized (with mcp-session-id)
+     HTTP 202
+  E3 POST /mcp tools/list (with mcp-session-id)
+     HTTP 200
+     body: [{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"echo","description":"Echo input back (SYS-11 probe tool).","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}]}}]
+  CONCLUSION: with a valid opaque Access token, the full MCP handshake works end-to-end
+  through Managed OAuth; origin receives Cf-Access-Jwt-Assertion (see P5 in refresh-probes.log).

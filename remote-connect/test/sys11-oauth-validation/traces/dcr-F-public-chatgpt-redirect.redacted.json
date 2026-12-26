@@ -1,0 +1,21 @@
+{
+  "probe": "F-public-chatgpt-redirect",
+  "http_status": 201,
+  "client_id": "a791dd57-3cc8-46c2-b29b-44a1e127ca82",
+  "client_id_issued_at": 1798299416,
+  "token_endpoint_auth_method": "none",
+  "redirect_uris": [
+    "https://chatgpt.com/connector_platform_oauth_redirect"
+  ],
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "client_secret_present": false,
+  "client_secret_issued_at": null,
+  "errors": null,
+  "client_id_issued_at_note": null
+}
