@@ -1,0 +1,17 @@
+{
+  "port": 8794,
+  "deviceId": "rebel-server",
+  "workspace": "/path/to/approved/workspace",
+  "access": {
+    "teamDomain": "https://example.cloudflareaccess.com",
+    "applicationAudience": "REPLACE_WITH_APPLICATION_AUD_TAG",
+    "resource": "https://mcp.example.com/mcp",
+    "grants": {
+      "REPLACE_WITH_VERIFIED_ACCESS_USER_SUBJECT": [
+        "list_devices",
+        "read_file"
+      ]
+    },
+    "allowedOrigins": []
+  }
+}

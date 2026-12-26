@@ -1,0 +1,59 @@
+{
+  "name": "system-connect",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "volta": {
+    "node": "26.13.0"
+  },
+  "scripts": {
+    "test": "node --test scripts/test-mcp-source-audit.mjs scripts/test-mcp-foundation.mjs scripts/test-mcp-oauth.mjs scripts/test-mcp-executor.mjs scripts/test-mcp-device-routing.mjs scripts/test-mcp-profiles.mjs scripts/test-mcp-structure.mjs scripts/test-mcp-documents.mjs scripts/test-system-connect-runtime.mjs",
+    "test:foundation": "node --test scripts/test-mcp-source-audit.mjs scripts/test-mcp-foundation.mjs",
+    "test:oauth": "node --test scripts/test-mcp-oauth.mjs",
+    "test:executor": "node --test scripts/test-mcp-executor.mjs",
+    "test:devices": "node --test scripts/test-mcp-device-routing.mjs",
+    "test:profiles": "node --test scripts/test-mcp-profiles.mjs scripts/test-mcp-structure.mjs scripts/test-mcp-documents.mjs",
+    "probe:executor": "node scripts/mcp-executor-probe.mjs",
+    "probe:macos": "node scripts/mcp-macos-probe.mjs",
+    "benchmark:profiles": "node scripts/mcp-profile-benchmark.mjs",
+    "start": "node src/index.mjs",
+    "test:runtime": "node --test scripts/test-system-connect-runtime.mjs"
+  },
+  "dependencies": {
+    "@babel/parser": "8.1.2",
+    "jose": "6.3.1",
+    "pdf-lib": "1.17.1",
+    "ws": "8.23.4"
+  },
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./host-agent": "./src/host-agent/index.mjs",
+    "./relay": "./src/relay/index.mjs",
+    "./access": "./src/relay/cloudflare-access.mjs",
+    "./oauth-resource": "./src/relay/oauth-resource.mjs",
+    "./tool-profiles": "./src/relay/tool-profiles.mjs",
+    "./execution": "./src/host-agent/execution-service.mjs",
+    "./devices": "./src/host-agent/device-routing.mjs",
+    "./enrollment": "./src/host-agent/device-enrollment.mjs",
+    "./safe-read": "./src/host-agent/safe-read.mjs",
+    "./sandbox": "./src/host-agent/sandbox-runner.mjs",
+    "./execution-authority": "./src/host-agent/execution-authority.mjs",
+    "./jobs": "./src/host-agent/async-jobs.mjs",
+    "./terminal": "./src/host-agent/terminal-sessions.mjs",
+    "./git": "./src/host-agent/git-readonly.mjs",
+    "./structure": "./src/host-agent/ast-structured.mjs",
+    "./documents": "./src/host-agent/pdf-offline.mjs",
+    "./macos-probe": "./src/host-agent/macos-host-probe.mjs"
+  },
+  "files": [
+    "src/",
+    "docs/",
+    "config/system-connect.example.json",
+    "scripts/linux/systemd/system-connect.service",
+    "scripts/mcp-executor-probe.mjs",
+    "scripts/mcp-macos-probe.mjs",
+    "scripts/mcp-profile-benchmark.mjs",
+    "README.md"
+  ]
+}
