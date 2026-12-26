@@ -74,7 +74,7 @@ export function createExecutionJobs({ runner, authority, journalDir, onAudit = (
       error_code TEXT,
       UNIQUE(owner_key, idempotency_key)
     );
-    CREATE INDEX IF NOT EXISTS idx_execution_owner ON executions(owner_key, created_at DESC);`);
+    CREATE INDEX IF NOT EXISTS idx_execution_owner_workspace ON executions(owner_key, workspace_id, created_at DESC);`);
     // A crash must never silently reissue queued/running commands.
     db.prepare("UPDATE executions SET state='interrupted', finished_at=?, error_code='HOST_RESTART' WHERE state IN ('queued','running')")
       .run(now());
@@ -93,7 +93,7 @@ export function createExecutionJobs({ runner, authority, journalDir, onAudit = (
   ) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)`);
   const byOwnerKey = db.prepare('SELECT * FROM executions WHERE owner_key=? AND idempotency_key=?');
   const byId = db.prepare('SELECT * FROM executions WHERE id=?');
-  const listByOwner = db.prepare('SELECT * FROM executions WHERE owner_key=? ORDER BY created_at DESC LIMIT ?');
+  const listByOwnerWorkspace = db.prepare('SELECT * FROM executions WHERE owner_key=? AND workspace_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?');
   const statusRunning = db.prepare("UPDATE executions SET state='running', started_at=? WHERE id=? AND state='queued'");
   const complete = db.prepare(`UPDATE executions SET
     state=?, finished_at=?, exit_code=?, stdout=?, stderr=?,
@@ -220,8 +220,7 @@ export function createExecutionJobs({ runner, authority, journalDir, onAudit = (
   function listJobs(scope, workspaceId, limit = 30) {
     const identity = authority.requireGrant(scope, 'list_jobs', workspaceId);
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw Error('INVALID_LIMIT');
-    return listByOwner.all(identity.scopeKey, limit)
-      .filter(row => row.workspace_id === workspaceId).map(view);
+    return listByOwnerWorkspace.all(identity.scopeKey, workspaceId, limit).map(view);
   }
   function cancelJob(scope, id) {
     const row = owned(scope, 'cancel_job', id);

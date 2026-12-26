@@ -10,6 +10,8 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { Writable } from 'node:stream';
+import { createTerminalSessions } from '../src/host-agent/terminal-sessions.mjs';
 import { createExecutionJobs } from '../src/host-agent/async-jobs.mjs';
 import { createExecutionAuthority } from '../src/host-agent/execution-authority.mjs';
 import { createUbuntuExecutionService } from '../src/host-agent/execution-service.mjs';
@@ -565,4 +567,66 @@ test('ABR-96 completed terminals release active slots without losing recent outp
   assert.ok(sessions.length <= 32, `bounded session retention ${sessions.length}`);
   assert.equal(service.readProcessOutput(scope, latest).status, 'completed');
   assert.throws(() => service.readProcessOutput(scope, oldest), /SESSION_NOT_FOUND/);
+});
+
+test('terminal stdin pipe errors fail only the affected session', async t => {
+  const authority = createExecutionAuthority({ deviceId, grants });
+  const scope = authority.issueFromVerifiedIdentity(grantA);
+  const handles = [];
+  const runner = { maxDurationMs: 3000, spawnCommand() {
+    let finish;
+    const index = handles.length;
+    const stdin = new Writable({ write(_chunk, _encoding, callback) {
+      if (index === 0) callback(Object.assign(Error('broken pipe'), { code: 'EPIPE' }));
+      else callback();
+    } });
+    const completion = new Promise(resolve => { finish = resolve; });
+    const handle = { child: { stdin }, completion, output: {
+      stdout: Buffer.alloc(0), stderr: Buffer.alloc(0),
+      stdoutTruncated: false, stderrTruncated: false,
+    }, sanitize: String, terminate(status) { finish({ status }); return true; } };
+    handles.push(handle);
+    return handle;
+  } };
+  const sessions = createTerminalSessions({ runner, authority });
+  t.after(() => sessions.close());
+  const broken = sessions.startProcess(scope, py('pass'));
+  await assert.rejects(sessions.interactWithProcess(scope, broken.processId, 'x', { waitMs: 0 }),
+    /SESSION_INPUT_FAILED/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sessions.readProcessOutput(scope, broken.processId).status, 'failed');
+  await assert.rejects(sessions.interactWithProcess(scope, broken.processId, 'x'), /SESSION_CLOSED/);
+  const healthy = sessions.startProcess(scope, py('pass'));
+  await sessions.interactWithProcess(scope, healthy.processId, 'ok', { waitMs: 0 });
+  // An unsolicited stream error (no active write) is also contained.
+  handles[1].child.stdin.destroy(Object.assign(Error('broken pipe'), { code: 'EPIPE' }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sessions.readProcessOutput(scope, healthy.processId).status, 'failed');
+});
+
+test('job list limits apply within the authorized workspace, not across owner history', async t => {
+  const root = await mkdtemp(path.join(await writableTempParent(), 'executor-workspace-list-'));
+  let clock = 1000;
+  const authority = createExecutionAuthority({ deviceId, grants: {
+    ...grants, [grantA.subject]: { ...grants[grantA.subject], workspaces: ['project-a','project-b'] },
+  } });
+  const scope = authority.issueFromVerifiedIdentity(grantA);
+  const other = authority.issueFromVerifiedIdentity(grantB);
+  const runner = { maxDurationMs: 3000, maxConcurrent: 4, sanitize: String,
+    probeSandbox: () => ({ available: true }),
+    spawnCommand: () => ({ completion: Promise.resolve({status:'completed',exitCode:0}),
+      terminate: () => true }) };
+  const jobs = createExecutionJobs({ runner, authority, journalDir:root, maxQueued:256, now:()=>++clock });
+  t.after(async () => { await jobs.close(); await rm(root, { recursive:true,force:true }); });
+  const first = jobs.spawnJob(scope, py('pass'), {idempotencyKey:'workspace-a-first'});
+  const latest = jobs.spawnJob(scope, py('pass'), {idempotencyKey:'workspace-a-latest'});
+  let last;
+  for (let i=0;i<101;i++) last=jobs.spawnJob(scope, py('pass',{workspaceId:'project-b'}),
+    {idempotencyKey:'workspace-b-job-'+i});
+  await terminal(() => jobs.getJob(scope,last.jobId));
+  assert.deepEqual(jobs.listJobs(scope,'project-a',1).map(j=>j.jobId),[latest.jobId]);
+  assert.deepEqual(jobs.listJobs(scope,'project-a',100).map(j=>j.jobId),[latest.jobId,first.jobId]);
+  assert.equal(jobs.listJobs(scope,'project-b',100).length,100);
+  assert.deepEqual(jobs.listJobs(other,'project-a'),[]);
+  assert.throws(()=>jobs.listJobs(other,'project-b'),/EXECUTION_NOT_AUTHORIZED/);
 });

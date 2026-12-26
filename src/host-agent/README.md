@@ -30,3 +30,5 @@ gate, not production MCP activation or full native provider acceptance.
 ## Standalone runtime
 
 The standalone System Connect runtime composes the paired read-only host agent with the Cloudflare Access relay. Execution adapters remain unactivated. See [runtime configuration](../../docs/RUNTIME.md).
+
+Terminal input stream failures terminate the affected session and return a controlled error; job history applies its limit within the authorized workspace.

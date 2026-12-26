@@ -70,7 +70,17 @@ export function createTerminalSessions({ runner, authority, maxSessions = 8 }) {
       durationMs, interactive: true, onChunk: append,
     });
     const item = { id, workspaceId: command.workspaceId, ownerKey: scopeInfo.scopeKey,
-      scope, handle, outcome: null, finished: false, segments, segmentsOverflow };
+      scope, handle, outcome: null, finished: false, segments, segmentsOverflow, stdinFailed: false };
+    item.failStdin = () => {
+      if (item.stdinFailed) return;
+      item.stdinFailed = true;
+      if (!item.finished) {
+        try { handle.terminate('failed'); } catch { /* runner timeout still bounds lifetime */ }
+      }
+    };
+    // Writable errors are emitted separately from write callbacks. Keep this
+    // listener for the entire stream lifetime, including the exit/write race.
+    handle.child.stdin.on('error', item.failStdin);
     sessions.set(id, item);
     handle.completion.then(result => {
       for (const kind of ['stdout', 'stderr']) {
@@ -78,7 +88,7 @@ export function createTerminalSessions({ runner, authority, maxSessions = 8 }) {
         if (rest && segments.length < 4_096) segments.push({ kind, text: rest });
       }
       item.finished = true;
-      item.outcome = result;
+      item.outcome = item.stdinFailed ? { ...result, status: 'failed' } : result;
     });
     return { processId: id, status: 'running' };
   }
@@ -87,12 +97,27 @@ export function createTerminalSessions({ runner, authority, maxSessions = 8 }) {
   }
   async function interactWithProcess(scope, id, input, { waitMs = 140 } = {}) {
     const item = find(scope, id, 'interact_with_process');
-    if (item.finished || item.handle.child.stdin.destroyed) throw Error('SESSION_CLOSED');
+    const stdin = item.handle.child.stdin;
+    if (item.finished || item.stdinFailed || stdin.destroyed || stdin.writableEnded || !stdin.writable)
+      throw Error('SESSION_CLOSED');
     if (typeof input !== 'string' || Buffer.byteLength(input) > 8_192
         || !Number.isInteger(waitMs) || waitMs < 0 || waitMs > 1_200)
       throw Error('INVALID_INTERACTION');
-    await new Promise((resolve, reject) =>
-      item.handle.child.stdin.write(input, error => error ? reject(error) : resolve()));
+    await new Promise((resolve, reject) => {
+      const fail = () => {
+        stdin.off('error', fail);
+        item.failStdin();
+        reject(Error('SESSION_INPUT_FAILED'));
+      };
+      stdin.once('error', fail);
+      try {
+        stdin.write(input, error => {
+          if (error || item.stdinFailed) return fail();
+          stdin.off('error', fail);
+          resolve();
+        });
+      } catch { fail(); }
+    });
     if (waitMs) await sleep(waitMs);
     return outputView(item);
   }
