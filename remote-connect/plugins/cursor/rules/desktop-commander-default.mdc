@@ -1,0 +1,8 @@
+---
+description: Prefer System Connect MCP for local filesystem, terminal, process, search, and workspace operations.
+alwaysApply: true
+---
+
+For local filesystem, terminal, process, search, and workspace operations, prefer System Connect MCP, especially for persistent shells, long-running processes, file reads, structured documents, large local data files, SSH workflows, and process inspection.
+
+You can check the `system-connect-overview` SKILL for System Connect MCP tool guidance.

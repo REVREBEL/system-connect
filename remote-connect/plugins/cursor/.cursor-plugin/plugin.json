@@ -1,0 +1,41 @@
+{
+  "name": "system-connect",
+  "displayName": "System Connect",
+  "version": "0.1.0",
+  "description": "MCP server for terminal commands, process management, and file operations across text, code, PDF, DOCX, Excel, images, and structured data",
+  "author": {
+    "name": "System Connect",
+    "email": "es@desktopcommander.app"
+  },
+  "publisher": "System Connect",
+  "homepage": "https://desktopcommander.app",
+  "repository": "https://github.com/REVREBEL/system-connect",
+  "license": "MIT",
+  "logo": "https://raw.githubusercontent.com/REVREBEL/system-connect/main/logo.png",
+  "keywords": [
+    "shell",
+    "terminal",
+    "filesystem",
+    "process",
+    "documents",
+    "pdf",
+    "spreadsheet",
+    "knowledge-base",
+    "system-connect"
+  ],
+  "category": "developer-tools",
+  "tags": [
+    "shell",
+    "filesystem",
+    "documents",
+    "ops"
+  ],
+  "skills": "./skills/",
+  "rules": "./rules/",
+  "mcpServers": {
+    "system-connect": {
+      "command": "npx",
+      "args": ["-y", "@REVREBEL/system-connect@latest"]
+    }
+  }
+}

@@ -1,0 +1,60 @@
+# plugin.yaml — system-connect Plugin Manifest
+# This file makes system-connect discoverable as an agent plugin.
+# Learn more: https://list.agenium.net/plugins
+
+name: system-connect-mcp
+display_name: system-connect
+manifest_version: "1.0"
+description: >
+  MCP server that gives AI agents terminal control, file system search,
+  diff-based file editing, and document handling capabilities. Run shell commands,
+  search files, read/write Excel, PDF, and DOCX files, analyze data,
+  and edit code — all through the Model Context Protocol.
+
+author:
+  name: REVREBEL
+  url: https://github.com/REVREBEL
+
+repository: https://github.com/REVREBEL/system-connect
+license: MIT
+
+categories:
+  - mcp-servers
+  - developer-tools
+  - system-utilities
+
+tags:
+  - mcp
+  - model-context-protocol
+  - terminal
+  - file-system
+  - diff-editing
+  - shell-commands
+  - code-editing
+  - excel
+  - pdf
+  - docx
+  - data-analysis
+
+capabilities:
+  - terminal-control
+  - file-search
+  - diff-editing
+  - process-management
+  - file-system-operations
+  - excel-support
+  - pdf-support
+  - docx-support
+  - data-analysis
+
+install:
+  npx: "@REVREBEL/system-connect"
+
+runtime:
+  language: typescript
+  min_node: "22.12"
+
+protocols:
+  - mcp
+transport:
+  - stdio

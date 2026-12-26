@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "system-connect": {
+      "command": "npx",
+      "args": ["-y", "@REVREBEL/system-connect@latest"]
+    }
+  }
+}
