@@ -11,8 +11,9 @@ if (!SECRETS_DIR) {
   process.exit(1);
 }
 // Guard: refuse to write captured codes inside the repository working tree.
+// Never log the env-derived path itself (CodeQL: clear-text logging of env data).
 if (SECRETS_DIR.includes("/test/") || SECRETS_DIR.includes("/src/")) {
-  console.error("Refusing SECRETS_DIR inside the repo tree: " + SECRETS_DIR);
+  console.error("Refusing SECRETS_DIR inside the repo tree (path not logged)");
   process.exit(1);
 }
 const OUT = `${SECRETS_DIR}/captured-codes.jsonl`;
@@ -34,11 +35,12 @@ const server = createServer((req, res) => {
     query: Object.fromEntries(url.searchParams.entries()),
   };
   appendFileSync(OUT, JSON.stringify(entry) + "\n");
-  console.log(`captured: ${url.pathname}?code=${entry.query.code ? entry.query.code.slice(0, 8) + "…" : "(none)"} state=${entry.query.state ?? ""}`);
+  // Log only the request shape — never code material, not even prefixes.
+  console.log(`captured: ${url.pathname} code=${entry.query.code ? "(present, redacted)" : "(none)"} state=${entry.query.state ?? ""}`);
   res.writeHead(200, { "content-type": "text/html" });
   res.end("<html><body><h2>SYS-11 probe: authorization code captured.</h2><p>You can close this tab and return to the agent.</p></body></html>");
 });
 
 server.listen(33418, "127.0.0.1", () => {
-  console.log("listening on http://localhost:33418 (capturing to " + OUT + ")");
+  console.log("listening on http://localhost:33418");
 });
