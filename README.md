@@ -26,31 +26,34 @@
 
 ## **THE PROJECT**
 
-* <!-- ... [WHY DID YOU CREATED THIS PROJECT?, MOTIVATION, PURPOSE, DESCRIPTION, OBJECTIVES, etc] -->
+System Connect is the independently maintained MCP host agent and relay extracted from REVREBEL/linear-agents. It provides source-level components for scoped filesystem reads, sandboxed execution, device enrollment, protocol negotiation and tool profiles.
 
 ---
 
 ## **INSTALLATION**
 
-* <!-- ... [SHOW HOW YOUR PROJECT IS INSTALLED] -->
+Use Node 26.13.0 (Volta) and run `npm ci` from the development checkout.
 
 ---
 
 ## **USAGE**
 
-* <!-- ... [SHOW HOW YOUR PROJECT IS USED] -->
+Run `npm test` for the standalone regression suite. Individual suites are listed in `package.json`. The executable read-only runtime uses Cloudflare Access assertion verification; see [runtime configuration](docs/RUNTIME.md).
 
 ---
 
 ## **PROJECT TREE**
 
-<!-- ... [SHOW YOUR PROJECT TREE HERE IF USEFUL] -->
+- `src/host-agent/` — local host agent and execution adapters
+- `src/relay/` — MCP protocol, resource authorization and profiles
+- `scripts/` — tests, probes and candidate systemd unit
+- `docs/audits/mcp/` — historical audit and tool parity records
 
 ---
 
 ## **NOTES**
 
-* <!-- ... [ADD ADDITIONAL NOTES] -->
+See [extraction provenance](docs/EXTRACTION.md) and the [host-agent contract](src/host-agent/README.md). The service template requires an explicit operator approval marker and approved Access configuration before startup.
 
 ---
 

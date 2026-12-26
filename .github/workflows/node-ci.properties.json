@@ -1,6 +1,6 @@
 {
-  "name": "Node CI (pnpm via reusable workflow)",
-  "description": "Checks out code, sets up Node, installs via pnpm, lints & tests using the org reusable CI.",
+  "name": "Node CI (npm)",
+  "description": "Install pinned npm dependencies, audit, run native Node test suites, and verify release package contents.",
   "iconName": "node",
   "categories": [
     "JavaScript",
