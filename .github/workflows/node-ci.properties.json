@@ -1,9 +1,0 @@
-{
-  "name": "Node CI (npm)",
-  "description": "Install pinned npm dependencies, audit, run native Node test suites, and verify release package contents.",
-  "iconName": "node",
-  "categories": [
-    "JavaScript",
-    "Continuous integration"
-  ]
-}
