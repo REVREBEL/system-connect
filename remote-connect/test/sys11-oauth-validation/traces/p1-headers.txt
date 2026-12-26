@@ -1,0 +1,13 @@
+HTTP/2 401 
+date: Sat, 26 Dec 2026 15:34:56 GMT
+content-type: application/json
+content-length: 196
+www-authenticate: Bearer realm="OAuth", error="invalid_token", error_description="Missing or invalid access token", resource_metadata="https://sys11-mcp-probe.revrebel.workers.dev/.well-known/cloudflare-access-protected-resource/"
+cache-control: private, max-age=0, no-store, no-cache, must-revalidate, post-check=0, pre-check=0
+expires: Thu, 01 Jan 1970 00:00:01 GMT
+referrer-policy: same-origin
+x-frame-options: SAMEORIGIN
+server: cloudflare
+cf-ray: a701270d3fc00332-SEA
+alt-svc: h3=":443"; ma=86400
+

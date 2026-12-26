@@ -1,0 +1,21 @@
+{
+  "probe": "A-public-localhost",
+  "http_status": 201,
+  "client_id": "323bd04d-3881-408c-ac5f-e1d6d8f70bef",
+  "client_id_issued_at": 1798299414,
+  "token_endpoint_auth_method": "none",
+  "redirect_uris": [
+    "http://localhost:33418/callback"
+  ],
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "client_secret_present": false,
+  "client_secret_issued_at": null,
+  "errors": null,
+  "client_id_issued_at_note": null
+}

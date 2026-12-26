@@ -1,0 +1,21 @@
+{
+  "probe": "D-confidential-gemini-redirect",
+  "http_status": 201,
+  "client_id": "3dd91c88-864c-481c-a56d-39e8afb305c4",
+  "client_id_issued_at": 1798299416,
+  "token_endpoint_auth_method": "client_secret_post",
+  "redirect_uris": [
+    "https://vertexaisearch.cloud.google.com/oauth-redirect"
+  ],
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "client_secret_present": true,
+  "client_secret_issued_at": null,
+  "errors": null,
+  "client_id_issued_at_note": null
+}

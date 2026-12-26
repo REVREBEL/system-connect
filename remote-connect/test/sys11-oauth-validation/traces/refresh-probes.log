@@ -1,0 +1,42 @@
+=== refresh probes started 2026-12-26T16:03:43Z ===
+client: B (client_secret_basic), original resource: https://sys11-mcp-probe.revrebel.workers.dev
+
+P1 refresh with WRONG resource (https://be-admin.urbancowboy.com): HTTP 200
+   error: - 
+   keys: access_token,expires_in,refresh_token,resource,scope,token_type
+   resource_echo: https://sys11-mcp-probe.revrebel.workers.dev/
+   expires_in: 300
+   refresh_token: NEW (…(len=71))
+
+P2 refresh WITHOUT resource: HTTP 200
+   error: - 
+   keys: access_token,expires_in,refresh_token,resource,scope,token_type
+   resource_echo: https://sys11-mcp-probe.revrebel.workers.dev/
+   expires_in: 300
+   refresh_token: NEW (…(len=71))
+
+P3 refresh WITH resource via client_secret_post (client registered basic): HTTP 401
+   error: invalid_client Client authentication failed: client requires Basic authentication
+   keys: error,error_description
+   resource_echo: (none)
+   expires_in: -
+
+P4 refresh WITH resource (basic auth, happy path): HTTP 200
+   error: - 
+   keys: access_token,expires_in,refresh_token,resource,scope,token_type
+   resource_echo: https://sys11-mcp-probe.revrebel.workers.dev/
+   expires_in: 300
+   refresh_token: NEW (…(len=71))
+
+P5 GET /whoami with access token: HTTP 200
+   body: {"email":"gary@revrebel.io","has_access_jwt":true}
+
+P6 GET https://be-admin.urbancowboy.com with token issued for probe app: HTTP 302 (expect 401 — no cross-app reuse)
+
+P7 POST /mcp tools/list with access token: HTTP 200
+   body: [{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"echo","description":"Echo input back (SYS-11 probe tool).","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}]}}]
+
+P8 revoke rotated refresh token: HTTP 200
+P9 refresh with revoked token: HTTP 400 error=invalid_grant Grant not found
+
+=== refresh probes complete 2026-12-26T16:03:50Z ===

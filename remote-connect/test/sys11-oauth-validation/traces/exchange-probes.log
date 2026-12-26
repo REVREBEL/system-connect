@@ -1,0 +1,14 @@
+=== exchange probes 2026-12-26T16:17:48Z ===
+captured code: (len=redacted, state=RMkiBT7rm-gP)
+
+X1 exchange WITHOUT resource: HTTP 200
+   keys: access_token,expires_in,refresh_token,resource,scope,token_type
+   error: - 
+   resource_echo: https://sys11-mcp-probe.revrebel.workers.dev/
+   refresh_token_present: true
+   expires_in: 300
+   RESULT: resource NOT required at token exchange — Gemini-shaped exchange succeeds
+X2 GET /whoami with exchanged token: HTTP 200 body={"email":"gary@revrebel.io","has_access_jwt":true}
+X3 reuse same code: HTTP 400 error=invalid_grant Authorization code already used
+
+=== exchange probes complete 2026-12-26T16:17:50Z ===

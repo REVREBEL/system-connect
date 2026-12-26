@@ -1,0 +1,29 @@
+=== PKCE requirement probes (corrects earlier ambiguous 302-only observations) ===
+Date: 2026-12-26T16:28Z (approx)
+
+Note: an earlier quick probe recorded "public client authz WITHOUT PKCE -> HTTP 302"
+and concluded PKCE was not enforced. That was WRONG: the 302 was a redirect BACK TO
+the client's redirect_uri carrying error=invalid_request&error_description=
+"code_challenge is required for public clients" (status code alone was inspected,
+not the Location header). Corrected results below capture redirect_url.
+
+P-K1: client A (public, token_endpoint_auth_method=none), NO code_challenge, resource present
+  -> HTTP 302 Location: http://localhost:33418/callback?error=invalid_request&error_description=code_challenge+is+required+for+public+clients&state=anopkce
+  CONCLUSION: PKCE (S256) is REQUIRED for public clients.
+
+P-K2: client D (confidential, client_secret_post, Gemini redirect URI), NO code_challenge, resource present
+  -> HTTP 302 Location: https://revrebel.cloudflareaccess.com/cdn-cgi/access/login/sys11-mcp-probe.revrebel.workers.dev?kid=...&meta=...
+  CONCLUSION: confidential clients may authorize WITHOUT PKCE (login page reached).
+
+P-K3: client D (confidential), WITH code_challenge (S256), resource present
+  -> HTTP 302 Location: login page (same as P-K2)
+  CONCLUSION: PKCE also accepted for confidential clients. Gemini console may check or uncheck "Enable PKCE Support".
+
+P-L1: literal (unencoded) resource value in authorization query: resource=https://sys11-mcp-probe.revrebel.workers.dev
+  -> query parsed correctly (failure was the public-client PKCE check above, not resource parsing)
+  CONCLUSION: the AS accepts literal resource values; URL-encoded form also works (H1).
+  Relevant to Gemini "Authorization URL Parameters" field: literal form matches Google's documented example style.
+
+Client-type summary:
+  - public clients (ChatGPT-style): MUST send PKCE S256; AS advertises code_challenge_methods_supported=["S256"]
+  - confidential clients (Gemini-style): PKCE optional

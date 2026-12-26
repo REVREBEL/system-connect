@@ -1,0 +1,9 @@
+HTTP/2 400 
+date: Sat, 26 Dec 2026 15:39:46 GMT
+content-type: application/json; charset=utf-8
+content-length: 76
+referrer-policy: strict-origin-when-cross-origin
+cf-version: e89cc99a
+server: cloudflare
+cf-ray: a7012e227a2a92a6-SEA
+

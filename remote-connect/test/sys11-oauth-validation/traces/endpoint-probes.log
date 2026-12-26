@@ -1,0 +1,100 @@
+client ids: A=323bd04d-3881-408c-ac5f-e1d6d8f70bef B=057e7718-92a1-4500-ae5a-f4e6cf7f5d1f C=4145d073-fa20-428e-902e-621d256a7db2 D=3dd91c88-864c-481c-a56d-39e8afb305c4 F=a791dd57-3cc8-46c2-b29b-44a1e127ca82
+=== authz probe: H1-public-pkce-resource ===
+url: https://revrebel.cloudflareaccess.com/cdn-cgi/access/oauth/authorization?response_type=code&client_id=323bd04d-3881-408c-ac5f-e1d6d8f70bef&redirect_uri=http%3A%2F%2Flocalhost%3A33418%2Fcallback&state=st1&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&resource=https%3A%2F%2Fsys11-mcp-probe.revrebel.workers.dev
+http_status: 302
+location: https://revrebel.cloudflareaccess.com/cdn-cgi/access/login/sys11-mcp-probe.revrebel.workers.dev?kid=5c870ab67e51daa5facceeebdcb40af56f2875432c6eab8a43171aaeb75214a7&meta=<redacted-signed-jwt>
+body_head: 
+
+=== authz probe: H2-public-pkce-no-resource ===
+url: https://revrebel.cloudflareaccess.com/cdn-cgi/access/oauth/authorization?response_type=code&client_id=323bd04d-3881-408c-ac5f-e1d6d8f70bef&redirect_uri=http%3A%2F%2Flocalhost%3A33418%2Fcallback&state=st2&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256
+http_status: 400
+location: 
+body_head: {"error":"invalid_target","error_description":"No resource parameter found"}
+
+=== authz probe: H3-public-bad-resource ===
+url: https://revrebel.cloudflareaccess.com/cdn-cgi/access/oauth/authorization?response_type=code&client_id=323bd04d-3881-408c-ac5f-e1d6d8f70bef&redirect_uri=http%3A%2F%2Flocalhost%3A33418%2Fcallback&state=st3&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&resource=https%3A%2F%2Fevil.example.com
+http_status: 400
+location: 
+body_head: {"error":"invalid_target","error_description":"No Access application found for oauth resource"}
+
+=== authz probe: H4-confidential-gemini-resource ===
+url: https://revrebel.cloudflareaccess.com/cdn-cgi/access/oauth/authorization?response_type=code&client_id=3dd91c88-864c-481c-a56d-39e8afb305c4&redirect_uri=https%3A%2F%2Fvertexaisearch.cloud.google.com%2Foauth-redirect&state=st4&resource=https%3A%2F%2Fsys11-mcp-probe.revrebel.workers.dev
+http_status: 302
+location: https://revrebel.cloudflareaccess.com/cdn-cgi/access/login/sys11-mcp-probe.revrebel.workers.dev?kid=5c870ab67e51daa5facceeebdcb40af56f2875432c6eab8a43171aaeb75214a7&meta=<redacted-signed-jwt>
+body_head: 
+
+=== authz probe: H5-public-no-pkce ===
+url: https://revrebel.cloudflareaccess.com/cdn-cgi/access/oauth/authorization?response_type=code&client_id=323bd04d-3881-408c-ac5f-e1d6d8f70bef&redirect_uri=http%3A%2F%2Flocalhost%3A33418%2Fcallback&state=st5
+http_status: 400
+location: 
+body_head: {"error":"invalid_target","error_description":"No resource parameter found"}
+
+=== authz probe: H6-unknown-client ===
+url: https://revrebel.cloudflareaccess.com/cdn-cgi/access/oauth/authorization?response_type=code&client_id=00000000-0000-0000-0000-000000000000&redirect_uri=http%3A%2F%2Flocalhost%3A33418%2Fcallback&state=st6
+http_status: 400
+location: 
+body_head: <!DOCTYPE html><html><head><meta charset="utf-8"/><meta name="viewport" content="initial-scale=1, maximum-scale=1, user-scalable=no, width=device-width"/><title>Error ・ Cloudflare Access</title><met
+
+=== token probe: T1-public-bad-code-resource ===
+http_status: 400
+response_keys: error,error_description
+error: invalid_grant
+error_description: Invalid authorization code format
+token_types_present: false,false,false,false,false
+
+=== token probe: T2-public-bad-code-no-resource ===
+http_status: 400
+response_keys: error,error_description
+error: invalid_grant
+error_description: Invalid authorization code format
+token_types_present: false,false,false,false,false
+
+=== token probe: T3-basic-wrong-secret ===
+http_status: 401
+response_keys: error,error_description
+error: invalid_client
+error_description: Client authentication failed: invalid client_secret
+token_types_present: false,false,false,false,false
+
+=== token probe: T4-basic-correct-secret ===
+http_status: 400
+response_keys: error,error_description
+error: invalid_grant
+error_description: Invalid authorization code format
+token_types_present: false,false,false,false,false
+
+=== token probe: T5-post-correct-secret ===
+http_status: 400
+response_keys: error,error_description
+error: invalid_grant
+error_description: Invalid authorization code format
+token_types_present: false,false,false,false,false
+
+=== token probe: T6-post-no-secret ===
+http_status: 401
+response_keys: error,error_description
+error: invalid_client
+error_description: Client authentication failed: client requires POST body authentication
+token_types_present: false,false,false,false,false
+
+=== token probe: T7-refresh-garbage ===
+http_status: 400
+response_keys: error,error_description
+error: invalid_grant
+error_description: Invalid refresh token format
+token_types_present: false,false,false,false,false
+
+=== token probe: T8-basic-refresh-garbage ===
+http_status: 400
+response_keys: error,error_description
+error: invalid_grant
+error_description: Invalid refresh token format
+token_types_present: false,false,false,false,false
+
+=== token probe: T9-client-credentials ===
+http_status: 400
+response_keys: error,error_description
+error: unsupported_grant_type
+error_description: Grant type not supported
+token_types_present: false,false,false,false,false
+
