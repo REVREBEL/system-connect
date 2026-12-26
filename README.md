@@ -13,10 +13,6 @@
 
 # SYSTEM CONNECT
 
-Standardized community health files, issue/PR templates, and GitHub Actions for all repositories in the organization.
-
-# ${{ github.repository }}**
-
 <div align="left">
   <a href="https://github.com/REVREBEL/.github/issues">
     <img src="https://img.shields.io/github/issues/REVREBEL/.github?color=163666&style=for-the-badge&logo=github" alt="Issues"/>
