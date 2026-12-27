@@ -150,6 +150,13 @@ function makeEnv(upstreamPort, routeOverrides = {}) {
       upstream,
       allowedPrincipals: ['someone.else@other.example'],
     },
+    {
+      path: '/deny-only',
+      aud: 'aud-open',
+      upstream,
+      allowedPrincipals: ['@revrebel.io'],
+      deniedTools: ['linear_delete'],
+    },
     ...Object.values(routeOverrides),
   ];
   return {
@@ -332,6 +339,19 @@ async function runTests() {
     // The filtered body must not carry the upstream's stale content-length.
     const declaredLength = Number(response.headers.get('content-length'));
     assert.equal(declaredLength, Buffer.byteLength(text, 'utf8'));
+  });
+
+  await check('a denylist-only route also filters tools/list', async () => {
+    const response = await post(
+      '/deny-only',
+      { jsonrpc: '2.0', id: 18, method: 'tools/list' },
+      { 'Cf-Access-Jwt-Assertion': token() },
+      env,
+    );
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    const names = body.result.tools.map((tool) => tool.name);
+    assert.deepEqual(names, ['echo_alpha', 'echo_beta']);
   });
 
   await check('injects identity headers only when the route opts in', async () => {

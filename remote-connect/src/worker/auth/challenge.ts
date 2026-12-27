@@ -33,9 +33,12 @@ export function buildChallenge(options: ChallengeOptions): Response {
     publicBaseUrl: options.publicBaseUrl,
     routePath: options.routePath,
   });
+  // Defensive: strip quotes, backslashes and CR/LF so a description can
+  // never break out of the header value.
+  const description = options.description.replace(/["\\\r\n]/g, "'");
   const challenge =
     `Bearer realm="OAuth", error="invalid_token", ` +
-    `error_description="${options.description.replace(/"/g, "'")}", ` +
+    `error_description="${description}", ` +
     `resource_metadata="${metadata}"`;
   return new Response(null, {
     status: 401,

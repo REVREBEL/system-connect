@@ -158,6 +158,13 @@ function parseRoute(raw: unknown, index: number): { route?: RoutePolicy; error?:
   const deniedTools = parseToolList(raw.deniedTools, label, 'deniedTools');
   if (deniedTools.error) return { error: deniedTools.error };
 
+  // The proxy enforces tool policy on proxied traffic; the builtin server
+  // serves the gateway's own MCP surface, so a tool policy there would be
+  // silently ignored. Reject the combination instead of pretending.
+  if (upstreamResult.upstream!.kind === 'builtin' && (allowedTools.tools || deniedTools.tools)) {
+    return { error: `${label}: allowedTools/deniedTools are not supported on builtin routes` };
+  }
+
   if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') {
     return { error: `${label}: enabled must be a boolean` };
   }
@@ -194,6 +201,9 @@ export function parseGatewayConfig(env: Record<string, string | undefined>): Gat
     }
   }
   if (issuer) {
+    // Normalize like the team-domain path: Cloudflare's `iss` carries no
+    // trailing slash, and an override with one would never match.
+    issuer = issuer.replace(/\/+$/, '');
     let parsed: URL;
     try {
       parsed = new URL(issuer);
@@ -206,8 +216,25 @@ export function parseGatewayConfig(env: Record<string, string | undefined>): Gat
     }
   }
 
-  const jwksUrl = (env.ACCESS_JWKS_URL ?? '').trim()
-    || (issuer ? `${issuer.replace(/\/+$/, '')}/cdn-cgi/access/certs` : '');
+  // A plaintext remote JWKS endpoint would permit signing-key substitution;
+  // only https (or loopback http, mirroring upstream rules) is accepted.
+  const jwksOverride = (env.ACCESS_JWKS_URL ?? '').trim();
+  let jwksUrl = jwksOverride;
+  if (jwksOverride) {
+    try {
+      const parsedJwks = new URL(jwksOverride);
+      const schemeOk = parsedJwks.protocol === 'https:'
+        || (parsedJwks.protocol === 'http:' && isLoopbackHost(parsedJwks.hostname));
+      if (!schemeOk) {
+        errors.push('ACCESS_JWKS_URL must use https (or http for loopback hosts)');
+      }
+    } catch {
+      errors.push('ACCESS_JWKS_URL must be an absolute URL');
+    }
+  }
+  if (!jwksOverride) {
+    jwksUrl = issuer ? `${issuer}/cdn-cgi/access/certs` : '';
+  }
 
   const skewRaw = (env.GATEWAY_CLOCK_SKEW_SECONDS ?? '').trim();
   let clockSkewSeconds = DEFAULT_CLOCK_SKEW_SECONDS;
@@ -241,15 +268,17 @@ export function parseGatewayConfig(env: Record<string, string | undefined>): Gat
     errors.push('GATEWAY_ROUTES_JSON is required');
   } else {
     let parsedRoutes: unknown;
+    let parseFailed = false;
     try {
       parsedRoutes = JSON.parse(routesRaw);
     } catch {
-      parsedRoutes = null;
-      errors.push('GATEWAY_ROUTES_JSON is not valid JSON');
+      parseFailed = true;
     }
-    if (parsedRoutes !== null && !Array.isArray(parsedRoutes)) {
+    if (parseFailed) {
+      errors.push('GATEWAY_ROUTES_JSON is not valid JSON');
+    } else if (!Array.isArray(parsedRoutes)) {
+      // Covers `{}`, `"string"`, and literal `null`, which JSON.parse accepts.
       errors.push('GATEWAY_ROUTES_JSON must be a JSON array');
-      parsedRoutes = null;
     }
     if (Array.isArray(parsedRoutes)) {
       if (parsedRoutes.length === 0) {

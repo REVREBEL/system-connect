@@ -209,6 +209,52 @@ async function runTests() {
     }
   });
 
+  check('rejects tool policy on builtin routes (proxy-only enforcement)', () => {
+    const withAllow = {
+      ...BASE_ENV,
+      GATEWAY_ROUTES_JSON: JSON.stringify([
+        { path: '/x', aud: 'a', upstream: 'builtin', allowedPrincipals: ['@e.com'], allowedTools: ['*'] },
+      ]),
+    };
+    const result = parseGatewayConfig(withAllow);
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((e) => e.includes('not supported on builtin')));
+    const withDeny = {
+      ...BASE_ENV,
+      GATEWAY_ROUTES_JSON: JSON.stringify([
+        { path: '/x', aud: 'a', upstream: 'builtin', allowedPrincipals: ['@e.com'], deniedTools: ['y'] },
+      ]),
+    };
+    assert.equal(parseGatewayConfig(withDeny).ok, false);
+  });
+
+  check('validates ACCESS_JWKS_URL scheme (https, or loopback http)', () => {
+    const remoteHttp = { ...BASE_ENV, ACCESS_JWKS_URL: 'http://keys.example.com/certs' };
+    assert.equal(parseGatewayConfig(remoteHttp).ok, false);
+    const https = { ...BASE_ENV, ACCESS_JWKS_URL: 'https://keys.example.com/certs' };
+    assert.equal(parseGatewayConfig(https).ok, true);
+    const loopback = { ...BASE_ENV, ACCESS_JWKS_URL: 'http://127.0.0.1:9/certs' };
+    assert.equal(parseGatewayConfig(loopback).ok, true);
+    const garbage = { ...BASE_ENV, ACCESS_JWKS_URL: 'not-a-url' };
+    assert.equal(parseGatewayConfig(garbage).ok, false);
+  });
+
+  check('literal null routes JSON is reported as invalid', () => {
+    const result = parseGatewayConfig({ ...BASE_ENV, GATEWAY_ROUTES_JSON: 'null' });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.length > 0, 'null JSON must carry an error message');
+    assert.ok(result.errors.some((e) => e.includes('JSON array')));
+  });
+
+  check('normalizes trailing slash on ACCESS_ISSUER_URL override', () => {
+    const result = parseGatewayConfig({
+      ...BASE_ENV,
+      ACCESS_ISSUER_URL: 'https://team.example.cloudflareaccess.com/',
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.config.issuer, 'https://team.example.cloudflareaccess.com');
+  });
+
   check('rejects duplicate route paths', () => {
     const env = {
       ...BASE_ENV,

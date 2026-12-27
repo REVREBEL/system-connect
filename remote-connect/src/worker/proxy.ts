@@ -214,7 +214,9 @@ export async function proxyMcpRequest(input: ProxyRequest): Promise<Response> {
 
   if (method === 'POST') {
     const raw = await request.text();
-    if (raw.length > maxBodyBytes) {
+    // Measure UTF-8 bytes, not UTF-16 code units: multibyte content can
+    // otherwise exceed the cap.
+    if (new TextEncoder().encode(raw).length > maxBodyBytes) {
       return new Response(
         JSON.stringify({ error: 'payload_too_large', error_description: `Request body exceeds ${maxBodyBytes} bytes` }),
         { status: 413, headers: { 'Content-Type': 'application/json' } },
@@ -257,8 +259,10 @@ export async function proxyMcpRequest(input: ProxyRequest): Promise<Response> {
     );
   }
 
+  // Filter when either list is configured: a denylist-only route should not
+  // advertise the tools it refuses to call, either.
   const wantsToolsListFilter = method === 'POST'
-    && route.allowedTools !== undefined
+    && (route.allowedTools !== undefined || route.deniedTools !== undefined)
     && inspectJsonRpcBody(body ?? '')?.some((message) => message.method === 'tools/list');
   if (wantsToolsListFilter) {
     return filterToolsListResponse(upstreamResponse, route);

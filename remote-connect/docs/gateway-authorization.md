@@ -50,7 +50,7 @@ OAuth code changes are needed to add a route.
 | --- | --- | --- |
 | `ACCESS_TEAM_DOMAIN` | yes* | Access team domain, e.g. `revrebel.cloudflareaccess.com`. Issuer becomes `https://<team>`, JWKS `https://<team>/cdn-cgi/access/certs`. |
 | `ACCESS_ISSUER_URL` | *alt | Full issuer override. |
-| `ACCESS_JWKS_URL` | no | JWKS endpoint override. |
+| `ACCESS_JWKS_URL` | no | JWKS endpoint override. Must be https, or http on a loopback host (local dev/tests); a plaintext remote endpoint would permit signing-key substitution and is rejected. |
 | `GATEWAY_ROUTES_JSON` | yes | JSON array of route policies (below). |
 | `PUBLIC_BASE_URL` | no | Absolute base URL for metadata `resource` identifiers and 401 `resource_metadata` URLs; defaults to the request origin. |
 | `GATEWAY_CLOCK_SKEW_SECONDS` | no | `exp`/`nbf` tolerance, 0–600, default 30. |
@@ -77,8 +77,10 @@ OAuth code changes are needed to add a route.
   // non-empty — a route without any allowed principal denies everyone.
   "allowedPrincipals": ["gary@revrebel.io", "@revrebel.io"],
 
-  // Optional tool policy. Patterns: "*", "prefix_*", exact name.
-  // deniedTools wins over allowedTools; neither set = all tools allowed.
+  // Optional tool policy, proxy routes only (rejected on builtin routes).
+  // Patterns: "*", "prefix_*", exact name. deniedTools wins over
+  // allowedTools; neither set = all tools allowed. tools/list responses are
+  // filtered when either list is configured (plain-JSON upstream answers).
   "allowedTools": ["*"],
   "deniedTools": ["delete_*"],
 
@@ -198,9 +200,10 @@ at registration with `invalid_redirect_uri`.
 ## 6. Rotation, revocation, policy changes
 
 - **JWKS rotation:** automatic. The gateway caches JWKS for 5 minutes and
-  refreshes once on an unknown `kid`, so Cloudflare key rollover is picked up
-  without redeployment. Tokens signed by retired keys stop validating as soon
-  as their `exp` passes.
+  refreshes on an unknown `kid`, so Cloudflare key rollover is picked up
+  without redeployment. Forced refreshes are deduplicated, rate-limited
+  (30 s) and time-boxed (5 s) so random `kid`s cannot trigger a fetch storm.
+  Tokens signed by retired keys stop validating as soon as their `exp` passes.
 - **Client credential rotation:** Managed OAuth has no RFC 7592 client
   management. Rotation = re-register a client (§5), update the secret store,
   reconfigure the client console, then abandon the old registration (tokens
