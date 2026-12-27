@@ -1,0 +1,14 @@
+name = "system-connect-mcp-gateway"
+
+compatibility_date = "2026-12-17"
+
+main = "src/worker/index.ts"
+
+[env.development]
+alias = "localhost"
+
+[env.production]
+
+[vars]
+PORT = "8080"
+MAX_CONNECTIONS = "100"
