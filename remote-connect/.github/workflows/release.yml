@@ -198,7 +198,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
           registry-url: 'https://registry.npmjs.org'
           # Caches the npm download cache keyed on package-lock.json, so
           # npm ci (and the bundle install inside build:mcpb) pull packages
@@ -407,7 +407,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
           registry-url: 'https://registry.npmjs.org'
           cache: 'npm'
 

@@ -107,7 +107,7 @@ jobs:
       - name: Node.js 22
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
       # Whether this reviews, and the PR, its head and its base. A comment's event
       # has no head, so it comes from the API, read once here for every job.
       - name: Which PR, head and base
@@ -176,7 +176,7 @@ jobs:
       - name: Node.js 22
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
       # The run's tests, as data: each platform's results and coverage, when tests.yml ran
       # them before calling this. With none (no platform label, or on demand), the review
       # says it had no test results
@@ -282,7 +282,7 @@ jobs:
       - name: Node.js 22
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
       - name: Download the review
         uses: actions/download-artifact@v8
         with:

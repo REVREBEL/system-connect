@@ -205,7 +205,7 @@ jobs:
       - name: Node.js 22
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           # Only on a PR event: a comment's or an on-demand run tests code no one has merged
           cache: ${{ github.event_name == 'pull_request' && 'npm' || '' }}
       # npm 11: Node 22's npm 10 runs the prepare build inside `npm pack` even with
@@ -319,7 +319,7 @@ jobs:
       - name: Node.js 22
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
       - name: Download the results and reports
         uses: actions/download-artifact@v8
         with:

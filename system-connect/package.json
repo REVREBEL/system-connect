@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "volta": {
-    "node": "26.13.0"
+    "node": "26.15.1"
   },
   "scripts": {
     "test": "node --test scripts/test-mcp-source-audit.mjs scripts/test-mcp-foundation.mjs scripts/test-mcp-oauth.mjs scripts/test-mcp-executor.mjs scripts/test-mcp-device-routing.mjs scripts/test-mcp-profiles.mjs scripts/test-mcp-structure.mjs scripts/test-mcp-documents.mjs scripts/test-system-connect-runtime.mjs",

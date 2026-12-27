@@ -44,7 +44,7 @@ jobs:
       - &setup_node
         uses: actions/setup-node@v4
         with:
-          node-version: 22  # Match the npm publish job in release.yml.
+          node-version: 26  # Match the npm publish job in release.yml.
           registry-url: 'https://registry.npmjs.org'
 
       - name: Build, bump, commit and push the alpha tag
