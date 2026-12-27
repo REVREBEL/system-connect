@@ -260,6 +260,7 @@ async function runTests() {
     const client = new JwksClient({
       url: 'https://team.example/certs',
       ttlMs: 1000,
+      refreshMinIntervalMs: 0,
       now: () => nowMs,
       fetchImpl: async () => {
         fetches += 1;
@@ -271,8 +272,9 @@ async function runTests() {
     await client.getKey(key.keyId); // still fresh
     assert.equal(fetches, 1);
     nowMs += 1500; // past TTL
-    await client.getKey(key.keyId);
+    const renewed = await client.getKey(key.keyId);
     assert.equal(fetches, 2);
+    assert.equal(renewed?.kid, key.keyId);
   });
 
   await check('JWKS fetch failure fails closed', async () => {
@@ -283,6 +285,62 @@ async function runTests() {
       },
     });
     assert.equal(await client.getKey(key.keyId), null);
+  });
+
+  await check('expired cache is never served when the refresh fails', async () => {
+    // Fail-closed contract: once the TTL passes, a failed refresh must not
+    // keep serving the stale document — assertions signed by removed keys
+    // have to stop validating during a JWKS outage.
+    let nowMs = 0;
+    let fetches = 0;
+    let healthy = true;
+    const client = new JwksClient({
+      url: 'https://team.example/certs',
+      ttlMs: 1000,
+      refreshMinIntervalMs: 0,
+      now: () => nowMs,
+      fetchImpl: async () => {
+        fetches += 1;
+        if (!healthy) throw new Error('JWKS endpoint down');
+        return new Response(JSON.stringify(jwksDocument([key.jwk])), { status: 200 });
+      },
+    });
+    assert.equal((await client.getKey(key.keyId))?.kid, key.keyId);
+    assert.equal(fetches, 1);
+
+    nowMs = 1500; // cache expired
+    healthy = false; // and the refresh fails
+    assert.equal(await client.getKey(key.keyId), null, 'expired keys must not be served');
+    assert.equal(fetches, 2);
+
+    // Recovery: once the endpoint is healthy again, keys serve again.
+    healthy = true;
+    assert.equal((await client.getKey(key.keyId))?.kid, key.keyId);
+    assert.equal(fetches, 3);
+  });
+
+  await check('JWKS outage does not trigger a fetch per request (throttled)', async () => {
+    let nowMs = 0;
+    let fetches = 0;
+    const client = new JwksClient({
+      url: 'https://team.example/certs',
+      ttlMs: 1000,
+      now: () => nowMs, // default 30s refresh throttle
+      fetchImpl: async () => {
+        fetches += 1;
+        return new Response(JSON.stringify(jwksDocument([key.jwk])), { status: 200 });
+      },
+    });
+    await client.getKey(key.keyId);
+    nowMs = 1500; // expired, but within the 30s throttle of the last attempt
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal(await client.getKey(key.keyId), null);
+    }
+    assert.equal(fetches, 1, 'throttled outage must not refetch per request');
+    nowMs = 31_000; // throttle window passed
+    await client.getKey(key.keyId);
+    assert.equal(fetches, 2);
+    assert.equal((await client.getKey(key.keyId))?.kid, key.keyId);
   });
 
   await check('decodeJwt rejects malformed structure', () => {

@@ -215,6 +215,7 @@ async function handleRouteRequest(
     route,
     principal: verified.principal,
     env,
+    allowedOrigins: config.allowedOrigins,
   });
 }
 

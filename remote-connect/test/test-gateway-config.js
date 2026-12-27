@@ -255,6 +255,39 @@ async function runTests() {
     assert.equal(result.config.issuer, 'https://team.example.cloudflareaccess.com');
   });
 
+  check('rejects audiences reused across routes (route-token isolation)', () => {
+    // If two routes shared an Access application audience, a token issued
+    // for one route would validate on the other — the isolation SYS-13
+    // promises would silently disappear. Config must reject it.
+    const env = {
+      ...BASE_ENV,
+      GATEWAY_ROUTES_JSON: JSON.stringify([
+        { path: '/a', aud: 'shared-aud', upstream: 'builtin', allowedPrincipals: ['@e.com'] },
+        { path: '/b', aud: 'shared-aud', upstream: 'builtin', allowedPrincipals: ['@e.com'] },
+      ]),
+    };
+    const result = parseGatewayConfig(env);
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((e) => e.includes('shared-aud') && e.includes('another route')), result.errors.join('; '));
+  });
+
+  check('parses GATEWAY_ALLOWED_ORIGINS and rejects malformed entries', () => {
+    const ok = parseGatewayConfig({
+      ...BASE_ENV,
+      GATEWAY_ALLOWED_ORIGINS: 'https://app.example.com, https://admin.example.com:8443/',
+    });
+    assert.equal(ok.ok, true);
+    assert.deepEqual(ok.config.allowedOrigins, ['https://app.example.com', 'https://admin.example.com:8443']);
+
+    const unset = parseGatewayConfig(BASE_ENV);
+    assert.deepEqual(unset.config.allowedOrigins, []);
+
+    const withPath = parseGatewayConfig({ ...BASE_ENV, GATEWAY_ALLOWED_ORIGINS: 'https://app.example.com/some/path' });
+    assert.equal(withPath.ok, false);
+    const garbage = parseGatewayConfig({ ...BASE_ENV, GATEWAY_ALLOWED_ORIGINS: 'not a url' });
+    assert.equal(garbage.ok, false);
+  });
+
   check('rejects duplicate route paths', () => {
     const env = {
       ...BASE_ENV,

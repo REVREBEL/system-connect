@@ -33,9 +33,14 @@ Request flow for a route request:
    `allowedPrincipals` (exact emails or `@domain`). Deny by default: an empty
    or missing allowlist denies everyone; a route that fails config validation
    denies everyone.
-5. **Proxy / builtin.** Traffic is proxied to the route's upstream with an
+5. **Origin check.** A present `Origin` header is validated against the
+   allowlist (`GATEWAY_ALLOWED_ORIGINS`, default: same origin) per the MCP
+   Streamable HTTP DNS-rebinding protection; a mismatch is 403. Allowed
+   Origins are forwarded so the upstream can enforce its own check too.
+6. **Proxy / builtin.** Traffic is proxied to the route's upstream with an
    allowlisted header set (see §4), or served by the gateway's own MCP server
-   when the route's upstream is `builtin`.
+   when the route's upstream is `builtin`. Upstream sessions are bound to the
+   verified principal, route and upstream (see §4.1).
 
 Per-route audience binding is what makes cross-route reuse impossible: a token
 issued for `/figma`'s Access application carries a different `aud` and is
@@ -51,8 +56,9 @@ OAuth code changes are needed to add a route.
 | `ACCESS_TEAM_DOMAIN` | yes* | Access team domain, e.g. `revrebel.cloudflareaccess.com`. Issuer becomes `https://<team>`, JWKS `https://<team>/cdn-cgi/access/certs`. |
 | `ACCESS_ISSUER_URL` | *alt | Full issuer override. |
 | `ACCESS_JWKS_URL` | no | JWKS endpoint override. Must be https, or http on a loopback host (local dev/tests); a plaintext remote endpoint would permit signing-key substitution and is rejected. |
-| `GATEWAY_ROUTES_JSON` | yes | JSON array of route policies (below). |
+| `GATEWAY_ROUTES_JSON` | yes | JSON array of route policies (below). Each route binds its own Access application `aud`; reused audiences are rejected. |
 | `PUBLIC_BASE_URL` | no | Absolute base URL for metadata `resource` identifiers and 401 `resource_metadata` URLs; defaults to the request origin. |
+| `GATEWAY_ALLOWED_ORIGINS` | no | Comma-separated origin allowlist for the Streamable HTTP Origin check (no paths). Unset means "same origin as the request". |
 | `GATEWAY_CLOCK_SKEW_SECONDS` | no | `exp`/`nbf` tolerance, 0–600, default 30. |
 | `MAX_CONNECTIONS`, `DEFAULT_PROTOCOL_VERSION`, `ENABLE_SSE` | no | Builtin-server options carried over from SYS-12. |
 
@@ -65,8 +71,10 @@ OAuth code changes are needed to add a route.
   // Public path; normalized (trailing slash ignored). Required, unique.
   "path": "/linear-mcp",
 
-  // Access application audience this route is bound to. Required.
-  // One Access application per route; its `aud` goes here.
+  // Access application audience this route is bound to. Required, and must
+  // be unique across routes: config rejects a reused audience, because
+  // sharing one Access application between two routes would make tokens
+  // issued for one route valid on the other.
   "aud": "5c870ab6…4a7",
 
   // "builtin" (gateway's own MCP server) or an upstream endpoint.
@@ -139,7 +147,8 @@ Route-scoped metadata is served only for configured routes; an unknown path
 
 Forwarded to the upstream (the complete allowlist):
 `content-type`, `accept`, `accept-language`, `mcp-protocol-version`,
-`mcp-method`, `mcp-session-id`, `last-event-id`.
+`mcp-method`, `mcp-session-id` (enforced first, see §4.1), `last-event-id`,
+`origin` (validated first, see §1 step 5).
 
 Dropped unconditionally: `authorization`, `cookie`, `cf-access-*`,
 `x-forwarded-*`, and everything not on the allowlist. The client's bearer
@@ -150,7 +159,32 @@ arbitrary local ones. Added only on explicit opt-in: the identity headers
 Response handling strips hop-by-hop headers; `tools/call` for tools outside
 the route policy is rejected with an in-band JSON-RPC error (`-32001`) before
 the upstream is touched, and `tools/list` responses are filtered to the route
-allowlist when the upstream answers with plain JSON.
+policy in every response format Streamable HTTP allows (plain JSON and SSE);
+a policy-bearing response in any other format fails closed (502) instead of
+advertising denied tools.
+
+### 4.1 Session binding
+
+SYS-13 requires sessions bound to the verified principal, route and
+machine/upstream — per-request JWT validation alone is not enough, because a
+replayed `Mcp-Session-Id` against a shared upstream credential would otherwise
+ride someone else's session. The gateway therefore:
+
+- Captures every `Mcp-Session-Id` the upstream issues during an authenticated
+  `initialize` and binds it to the principal's `sub`, the route path, and the
+  route's upstream URL.
+- Enforces the binding on POST, GET (SSE/resume via `Last-Event-ID`) and
+  DELETE: an id bound to another principal or a different upstream is 403;
+  an unknown id is 404 (fail closed in both cases). A fresh `initialize`
+  whose issued id collides with another principal's binding is refused (403).
+- Releases the binding when the client successfully DELETEs the session.
+- Strips `Mcp-Session-Id` from any non-`initialize` response, so only a
+  fresh initialize can introduce a session.
+
+The registry is per-isolate: a session created on one Worker isolate is
+unknown to another and fails closed (404) rather than open. Route upstreams
+that never issue `Mcp-Session-Id` are unaffected. A Durable-Object-backed
+registry is the production follow-up for multi-isolate continuity (§9).
 
 ## 5. Client registration runbook
 
@@ -234,17 +268,25 @@ at registration with `invalid_redirect_uri`.
 ## 8. Tests
 
 - `test/test-gateway-config.js` — env contract, deny-by-default validation,
-  path normalization, route matching.
+  duplicate-audience rejection, origin allowlist parsing, path normalization,
+  route matching.
 - `test/test-gateway-jwt.js` — real RS256 assertions: valid, missing, opaque
   external tokens, `alg` confusion, forged signatures, wrong issuer/audience,
-  expired/not-yet-valid, JWKS rotation and cache expiry, fail-closed fetch.
+  expired/not-yet-valid, JWKS rotation and cache expiry, fail-closed fetch,
+  expired-cache-never-served-after-failed-refresh, refresh throttling during
+  an outage.
 - `test/test-gateway-policy.js` — principal and tool policy semantics.
-- `test/test-gateway-metadata.js` — metadata endpoints, 401 challenge shape,
+- `test/test-gateway-metadata.js` — metadata endpoints (pinned field-for-field
+  against the live Cloudflare captures in
+  `test/sys11-oauth-validation/traces/`), 401 challenge shape,
   unconfigured/disabled/unknown-route behavior (real Worker fetch).
 - `test/test-gateway-proxy.js` — end-to-end against a real local upstream:
-  header allowlist (no credential leaks), wrong-route/expired/foreign
-  principal rejection, tool allowlist enforcement, tools/list filtering,
-  identity and secret injection, upstream failure denial (real Worker fetch).
+  header allowlist (no credential leaks), Origin validation, wrong-route/
+  expired/foreign principal rejection, tool allowlist enforcement, tools/list
+  filtering over JSON and SSE with fail-closed garbage handling, session
+  binding across principals/routes/methods including replay, resume and
+  termination, identity and secret injection, upstream failure denial
+  (real Worker fetch).
 
 Controlled Gemini Enterprise / ChatGPT validation against live tenants is
 operator work; the protocol-level behavior those clients depend on is proven
@@ -252,10 +294,14 @@ in SYS-11 (`docs/managed-oauth-validation.md` §6–§7) and pinned here.
 
 ## 9. Known gaps / follow-ups
 
-- `tools/list` filtering applies to plain-JSON upstream responses only;
-  SSE-streaming responses pass through unfiltered (documented; enforce via
-  `tools/call` policy in the meantime).
+- The session-binding registry is per-isolate (fail-closed across isolates);
+  a Durable-Object-backed registry is the follow-up for multi-isolate session
+  continuity at scale.
 - Managed OAuth is an open beta (SYS-11 §8.2): re-verify the
   `oauth_configuration` shape on account/plan changes.
 - The Gemini tool-discovery sign-in loop (SYS-11 §8.1) is a Google-side
   anomaly; retry with a warmed Access session if it recurs.
+- `src/remote-device/system-connect-integration.ts` is a recovery shim
+  re-exporting `desktop-commander-integration.ts` after the original module
+  was lost from the repository; replace it if the owner recovers the
+  original source.

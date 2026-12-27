@@ -13,8 +13,20 @@
  *   node test/run-all-tests.js test/test-gateway-metadata.js
  */
 import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import gateway from '../dist/worker/index.js';
 import { runIfMain } from './helpers/run-if-main.js';
+
+const TRACES_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  'sys11-oauth-validation/traces',
+);
+
+function readTrace(name) {
+  return JSON.parse(fs.readFileSync(path.join(TRACES_DIR, name), 'utf8'));
+}
 
 const BASE = 'https://mcp.example.com';
 
@@ -110,6 +122,26 @@ async function runTests() {
     assert.ok(metadata.grant_types_supported.includes('refresh_token'));
     assert.ok(metadata.token_endpoint_auth_methods_supported.includes('client_secret_post'));
     assert.deepEqual(metadata.code_challenge_methods_supported, ['S256']);
+  });
+
+  await check('AS metadata matches the live Cloudflare tenant capture (SYS-11 p4)', async () => {
+    const response = await fetchGateway('/.well-known/oauth-authorization-server');
+    const metadata = await response.json();
+    const captured = readTrace('p4-team-as-metadata.json');
+    for (const [field, value] of Object.entries(captured)) {
+      assert.deepEqual(metadata[field], value, `AS metadata field "${field}" diverges from the live capture`);
+    }
+  });
+
+  await check('PRM core fields match the live protected-resource captures (SYS-11 p3/p5/p6)', async () => {
+    const response = await fetchGateway('/.well-known/oauth-protected-resource');
+    const document = await response.json();
+    for (const name of ['p3-prm.json', 'p5-cf-prm.json', 'p6-prm-mcp.json']) {
+      const captured = readTrace(name);
+      assert.equal(typeof document.resource, 'string');
+      assert.ok(document.resource.length > 0, name);
+      assert.deepEqual(document.authorization_servers, captured.authorization_servers, name);
+    }
   });
 
   await check('PUBLIC_BASE_URL overrides resource identifiers', async () => {

@@ -73,6 +73,12 @@ export interface GatewayAuthConfig {
    * 401 `resource_metadata` URLs. Defaults to the request's origin.
    */
   publicBaseUrl?: string;
+  /**
+   * Origins allowed on proxied requests (MCP Streamable HTTP DNS-rebinding
+   * protection). A present `Origin` header that is not in this list is
+   * rejected with 403. Empty means "same origin as the request".
+   */
+  allowedOrigins: string[];
 }
 
 /** Verified caller identity extracted from an Access assertion. */

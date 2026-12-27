@@ -11,7 +11,11 @@
  * - client bearer tokens, cookies and Access headers never reach upstreams;
  * - only allowlisted MCP protocol headers are forwarded;
  * - wrong-route, expired and foreign-principal credentials are rejected;
- * - tool policy is enforced on tools/call and tools/list;
+ * - tool policy is enforced on tools/call and tools/list (JSON and SSE),
+ *   failing closed when the policy cannot be enforced;
+ * - Origin is validated against the allowlist (MCP Streamable HTTP);
+ * - upstream sessions are bound to principal + route + upstream and enforced
+ *   on POST/GET/DELETE/resume, including multi-principal replay attempts;
  * - identity and upstream-secret injection follow explicit route opt-ins;
  * - missing upstream credentials or an unreachable upstream deny (502).
  *
@@ -21,6 +25,7 @@
 import assert from 'node:assert';
 import http from 'node:http';
 import gateway from '../dist/worker/index.js';
+import { sessionRegistry } from '../dist/worker/sessions.js';
 import {
   generateTestKey,
   signAssertion,
@@ -34,6 +39,20 @@ const BASE = 'https://mcp.example.com';
 
 const key = generateTestKey('proxy-test-key');
 
+// Every route binds its own Access application audience: config now rejects
+// reused audiences, because reuse would silently break route-token isolation.
+const ROUTE_AUD = {
+  '/open-mcp': 'aud-open',
+  '/tool-limited': 'aud-tool-limited',
+  '/other-org': 'aud-other-org',
+  '/identity': 'aud-identity',
+  '/secret': 'aud-secret',
+  '/denied-principal': 'aud-denied-principal',
+  '/deny-only': 'aud-deny-only',
+  '/sse-route': 'aud-sse',
+  '/sse-bad-route': 'aud-sse-bad',
+};
+
 /** Start the unrelated local MCP upstream + JWKS endpoint. */
 function startUpstream() {
   const received = [];
@@ -43,6 +62,7 @@ function startUpstream() {
     { name: 'linear_delete', description: 'destructive' },
   ];
   let down = false;
+  let sessionCounter = 0;
 
   const server = http.createServer((req, res) => {
     const chunks = [];
@@ -63,11 +83,36 @@ function startUpstream() {
         return;
       }
 
+      if (req.url === '/sse-mcp' || req.url === '/sse-bad') {
+        // tools/list discovery delivered as Server-Sent Events.
+        let payload;
+        if (req.url === '/sse-bad') {
+          payload = 'not-json{{{';
+        } else {
+          let message = null;
+          try {
+            message = JSON.parse(body);
+          } catch {
+            message = null;
+          }
+          payload = JSON.stringify({
+            jsonrpc: '2.0',
+            id: message?.id ?? null,
+            result: { tools },
+          });
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end(`event: message\r\ndata: ${payload}\r\n\r\n`);
+        return;
+      }
+
       if (down) {
         res.writeHead(503).end('upstream down');
         return;
       }
 
+      // Session-issuing behavior: a fresh initialize gets an id; the same id
+      // is never reissued, so principals always get distinct sessions.
       let message = null;
       try {
         message = JSON.parse(body);
@@ -75,6 +120,23 @@ function startUpstream() {
         message = null;
       }
       const method = message?.method;
+
+      if (req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end(': keep-alive\r\n\r\n');
+        return;
+      }
+      if (req.method === 'DELETE') {
+        res.writeHead(204).end();
+        return;
+      }
+
+      const headers = { 'Content-Type': 'application/json' };
+      if (method === 'initialize' && !req.headers['mcp-session-id']) {
+        sessionCounter += 1;
+        headers['mcp-session-id'] = `sess-${sessionCounter}`;
+      }
+
       let result;
       if (method === 'initialize') {
         result = {
@@ -91,7 +153,7 @@ function startUpstream() {
       } else {
         result = { echo: true };
       }
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.writeHead(200, headers);
       res.end(JSON.stringify({ jsonrpc: '2.0', id: message?.id ?? null, result }));
     });
   });
@@ -110,50 +172,64 @@ function startUpstream() {
 }
 
 function makeEnv(upstreamPort, routeOverrides = {}) {
-  const upstream = `http://127.0.0.1:${upstreamPort}/mcp`;
+  const mcp = `http://127.0.0.1:${upstreamPort}/mcp`;
   const routes = [
     {
       path: '/open-mcp',
-      aud: 'aud-open',
-      upstream,
+      aud: ROUTE_AUD['/open-mcp'],
+      upstream: mcp,
       allowedPrincipals: ['gary@revrebel.io', '@revrebel.io'],
     },
     {
       path: '/tool-limited',
-      aud: 'aud-open',
-      upstream,
+      aud: ROUTE_AUD['/tool-limited'],
+      upstream: mcp,
       allowedPrincipals: ['@revrebel.io'],
       allowedTools: ['echo_*'],
     },
     {
       path: '/other-org',
-      aud: 'aud-other-org',
-      upstream,
+      aud: ROUTE_AUD['/other-org'],
+      upstream: mcp,
       allowedPrincipals: ['@revrebel.io'],
     },
     {
       path: '/identity',
-      aud: 'aud-open',
-      upstream,
+      aud: ROUTE_AUD['/identity'],
+      upstream: mcp,
       allowedPrincipals: ['@revrebel.io'],
       forwardIdentity: true,
     },
     {
       path: '/secret',
-      aud: 'aud-open',
-      upstream: { url: upstream, authEnv: 'UPSTREAM_SECRET' },
+      aud: ROUTE_AUD['/secret'],
+      upstream: { url: mcp, authEnv: 'UPSTREAM_SECRET' },
       allowedPrincipals: ['@revrebel.io'],
     },
     {
       path: '/denied-principal',
-      aud: 'aud-open',
-      upstream,
+      aud: ROUTE_AUD['/denied-principal'],
+      upstream: mcp,
       allowedPrincipals: ['someone.else@other.example'],
     },
     {
       path: '/deny-only',
-      aud: 'aud-open',
-      upstream,
+      aud: ROUTE_AUD['/deny-only'],
+      upstream: mcp,
+      allowedPrincipals: ['@revrebel.io'],
+      deniedTools: ['linear_delete'],
+    },
+    {
+      path: '/sse-route',
+      aud: ROUTE_AUD['/sse-route'],
+      upstream: `http://127.0.0.1:${upstreamPort}/sse-mcp`,
+      allowedPrincipals: ['@revrebel.io'],
+      allowedTools: ['echo_*'],
+    },
+    {
+      path: '/sse-bad-route',
+      aud: ROUTE_AUD['/sse-bad-route'],
+      upstream: `http://127.0.0.1:${upstreamPort}/sse-bad`,
       allowedPrincipals: ['@revrebel.io'],
       deniedTools: ['linear_delete'],
     },
@@ -166,11 +242,16 @@ function makeEnv(upstreamPort, routeOverrides = {}) {
   };
 }
 
-function token(overrides = {}) {
+/** A valid assertion for `routePath` (defaults to /open-mcp). */
+function token(routePath = '/open-mcp', overrides = {}) {
   return signAssertion({
     privateKey: key.privateKey,
     kid: key.keyId,
-    payload: assertionPayload({ iss: ISSUER, aud: 'aud-open', ...overrides }),
+    payload: assertionPayload({
+      iss: ISSUER,
+      aud: ROUTE_AUD[routePath] ?? 'aud-unconfigured',
+      ...overrides,
+    }),
   });
 }
 
@@ -186,6 +267,22 @@ function post(pathname, body, headers, env) {
   );
 }
 
+function get(pathname, headers, env) {
+  return gateway.fetch(new Request(`${BASE}${pathname}`, { method: 'GET', headers }), env, {});
+}
+
+function remove(pathname, headers, env) {
+  return gateway.fetch(new Request(`${BASE}${pathname}`, { method: 'DELETE', headers }), env, {});
+}
+
+const PING = { jsonrpc: '2.0', id: 99, method: 'ping' };
+const INITIALIZE = {
+  jsonrpc: '2.0',
+  id: 1,
+  method: 'initialize',
+  params: { protocolVersion: '2025-06-18' },
+};
+
 async function runTests() {
   let passed = 0;
   const upstream = await startUpstream();
@@ -193,20 +290,20 @@ async function runTests() {
 
   const check = async (name, fn) => {
     try {
+      upstream.received.length = 0;
+      sessionRegistry.clear();
       await fn();
       passed += 1;
     } catch (error) {
       console.error(`❌ ${name}:`, error.message);
       throw error;
-    } finally {
-      upstream.received.length = 0;
     }
   };
 
   await check('proxies initialize to an unrelated upstream with no OAuth code there', async () => {
     const response = await post(
       '/open-mcp',
-      { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } },
+      INITIALIZE,
       { 'MCP-Protocol-Version': '2025-06-18', 'Cf-Access-Jwt-Assertion': token() },
       env,
     );
@@ -220,7 +317,7 @@ async function runTests() {
   await check('never forwards client credentials or Access headers upstream', async () => {
     await post(
       '/open-mcp',
-      { jsonrpc: '2.0', id: 2, method: 'ping' },
+      PING,
       {
         Authorization: 'Bearer client-secret-token',
         Cookie: 'session=should-not-leak',
@@ -236,10 +333,47 @@ async function runTests() {
     assert.equal(seen.headers['x-forwarded-for'], undefined);
   });
 
+  await check('validates Origin and forwards it only when allowed', async () => {
+    const evil = await post(
+      '/open-mcp',
+      PING,
+      { Origin: 'https://evil.example', 'Cf-Access-Jwt-Assertion': token() },
+      env,
+    );
+    assert.equal(evil.status, 403);
+    assert.equal((await evil.json()).error, 'origin_not_allowed');
+    assert.equal(upstream.received.length, 0, 'rejected Origin must not reach upstream');
+
+    const same = await post(
+      '/open-mcp',
+      PING,
+      { Origin: BASE, 'Cf-Access-Jwt-Assertion': token() },
+      env,
+    );
+    assert.equal(same.status, 200);
+    assert.equal(upstream.received.at(-1).headers.origin, BASE, 'allowed Origin must be forwarded');
+
+    const partnerEnv = { ...env, GATEWAY_ALLOWED_ORIGINS: 'https://partner.example' };
+    const partner = await post(
+      '/open-mcp',
+      PING,
+      { Origin: 'https://partner.example', 'Cf-Access-Jwt-Assertion': token() },
+      partnerEnv,
+    );
+    assert.equal(partner.status, 200);
+    const sameOriginDenied = await post(
+      '/open-mcp',
+      PING,
+      { Origin: BASE, 'Cf-Access-Jwt-Assertion': token() },
+      partnerEnv,
+    );
+    assert.equal(sameOriginDenied.status, 403, 'explicit allowlist replaces the same-origin default');
+  });
+
   await check('rejects an opaque bearer token presented as the credential', async () => {
     const response = await post(
       '/open-mcp',
-      { jsonrpc: '2.0', id: 3, method: 'ping' },
+      PING,
       { Authorization: 'Bearer oauth:opaque-external-access-token' },
       env,
     );
@@ -251,8 +385,8 @@ async function runTests() {
   await check('rejects a wrong-route token (audience of another Access app)', async () => {
     const response = await post(
       '/open-mcp',
-      { jsonrpc: '2.0', id: 4, method: 'ping' },
-      { 'Cf-Access-Jwt-Assertion': token({ aud: 'aud-figma' }) },
+      PING,
+      { 'Cf-Access-Jwt-Assertion': token('/open-mcp', { aud: 'aud-figma' }) },
       env,
     );
     assert.equal(response.status, 401);
@@ -262,15 +396,15 @@ async function runTests() {
   await check('accepts a token whose audience matches a different route only there', async () => {
     const wrongRoute = await post(
       '/open-mcp',
-      { jsonrpc: '2.0', id: 5, method: 'ping' },
-      { 'Cf-Access-Jwt-Assertion': token({ aud: 'aud-other-org' }) },
+      PING,
+      { 'Cf-Access-Jwt-Assertion': token('/open-mcp', { aud: ROUTE_AUD['/other-org'] }) },
       env,
     );
     assert.equal(wrongRoute.status, 401);
     const rightRoute = await post(
       '/other-org',
-      { jsonrpc: '2.0', id: 6, method: 'ping' },
-      { 'Cf-Access-Jwt-Assertion': token({ aud: 'aud-other-org' }) },
+      PING,
+      { 'Cf-Access-Jwt-Assertion': token('/other-org') },
       env,
     );
     assert.equal(rightRoute.status, 200);
@@ -280,8 +414,8 @@ async function runTests() {
     const now = Math.floor(Date.now() / 1000);
     const response = await post(
       '/open-mcp',
-      { jsonrpc: '2.0', id: 7, method: 'ping' },
-      { 'Cf-Access-Jwt-Assertion': token({ iat: now - 1000, exp: now - 700 }) },
+      PING,
+      { 'Cf-Access-Jwt-Assertion': token('/open-mcp', { iat: now - 1000, exp: now - 700 }) },
       env,
     );
     assert.equal(response.status, 401);
@@ -290,8 +424,8 @@ async function runTests() {
   await check('rejects principals outside the route allowlist', async () => {
     const response = await post(
       '/denied-principal',
-      { jsonrpc: '2.0', id: 8, method: 'ping' },
-      { 'Cf-Access-Jwt-Assertion': token({ email: 'gary@revrebel.io' }) },
+      PING,
+      { 'Cf-Access-Jwt-Assertion': token('/denied-principal', { email: 'gary@revrebel.io' }) },
       env,
     );
     assert.equal(response.status, 403);
@@ -299,11 +433,107 @@ async function runTests() {
     assert.equal(upstream.received.length, 0);
   });
 
+  await check('binds upstream sessions to principal+route+upstream and enforces every method', async () => {
+    const alice = token('/open-mcp', { email: 'gary@revrebel.io', sub: 'subject-alice' });
+    const bob = token('/open-mcp', { email: 'bob@revrebel.io', sub: 'subject-bob' });
+
+    const initA = await post('/open-mcp', INITIALIZE, { 'Cf-Access-Jwt-Assertion': alice }, env);
+    const sessionA = initA.headers.get('mcp-session-id');
+    assert.ok(sessionA, 'upstream session id must be surfaced to the client');
+
+    const initB = await post('/open-mcp', INITIALIZE, { 'Cf-Access-Jwt-Assertion': bob }, env);
+    const sessionB = initB.headers.get('mcp-session-id');
+    assert.ok(sessionB && sessionB !== sessionA, 'principals get distinct sessions');
+
+    // Bob replays Alice's session id: refused, upstream untouched.
+    const before = upstream.received.length;
+    const stolen = await post(
+      '/open-mcp',
+      { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'echo_alpha', arguments: {} } },
+      { 'Cf-Access-Jwt-Assertion': bob, 'Mcp-Session-Id': sessionA },
+      env,
+    );
+    assert.equal(stolen.status, 403);
+    assert.equal((await stolen.json()).error, 'session_forbidden');
+    assert.equal(upstream.received.length, before, 'stolen session must not reach upstream');
+
+    // Each principal works with their own session.
+    const ownB = await post(
+      '/open-mcp',
+      PING,
+      { 'Cf-Access-Jwt-Assertion': bob, 'Mcp-Session-Id': sessionB },
+      env,
+    );
+    assert.equal(ownB.status, 200);
+
+    // Unknown session id fails closed on POST and on GET resume.
+    const unknownPost = await post(
+      '/open-mcp',
+      PING,
+      { 'Cf-Access-Jwt-Assertion': alice, 'Mcp-Session-Id': 'sess-424242' },
+      env,
+    );
+    assert.equal(unknownPost.status, 404);
+    assert.equal((await unknownPost.json()).error, 'unknown_session');
+
+    const stolenGet = await get(
+      '/open-mcp',
+      { 'Cf-Access-Jwt-Assertion': bob, 'Mcp-Session-Id': sessionA, 'Last-Event-ID': '42' },
+      env,
+    );
+    assert.equal(stolenGet.status, 403);
+    const unknownGet = await get(
+      '/open-mcp',
+      { 'Cf-Access-Jwt-Assertion': alice, 'Mcp-Session-Id': 'sess-424242' },
+      env,
+    );
+    assert.equal(unknownGet.status, 404);
+
+    // DELETE terminates Alice's session; it no longer resolves afterwards.
+    const deleted = await remove(
+      '/open-mcp',
+      { 'Cf-Access-Jwt-Assertion': alice, 'Mcp-Session-Id': sessionA },
+      env,
+    );
+    assert.equal(deleted.status, 204);
+    const afterDelete = await post(
+      '/open-mcp',
+      PING,
+      { 'Cf-Access-Jwt-Assertion': alice, 'Mcp-Session-Id': sessionA },
+      env,
+    );
+    assert.equal(afterDelete.status, 404);
+    // Bob's session is untouched by Alice's termination.
+    const bobAfter = await post(
+      '/open-mcp',
+      PING,
+      { 'Cf-Access-Jwt-Assertion': bob, 'Mcp-Session-Id': sessionB },
+      env,
+    );
+    assert.equal(bobAfter.status, 200);
+  });
+
+  await check('a session cannot cross routes even for the same principal', async () => {
+    const assertion = token('/open-mcp');
+    const init = await post('/open-mcp', INITIALIZE, { 'Cf-Access-Jwt-Assertion': assertion }, env);
+    const session = init.headers.get('mcp-session-id');
+    assert.ok(session);
+    // Same principal, different route (different upstream session namespace):
+    // the id is unknown there, so it fails closed rather than resolving.
+    const crossRoute = await post(
+      '/other-org',
+      PING,
+      { 'Cf-Access-Jwt-Assertion': token('/other-org'), 'Mcp-Session-Id': session },
+      env,
+    );
+    assert.equal(crossRoute.status, 404);
+  });
+
   await check('enforces the tool allowlist on tools/call before the upstream', async () => {
     const allowed = await post(
       '/tool-limited',
       { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'echo_alpha', arguments: {} } },
-      { 'Cf-Access-Jwt-Assertion': token() },
+      { 'Cf-Access-Jwt-Assertion': token('/tool-limited') },
       env,
     );
     assert.equal(allowed.status, 200);
@@ -312,7 +542,7 @@ async function runTests() {
     const denied = await post(
       '/tool-limited',
       { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'linear_delete', arguments: {} } },
-      { 'Cf-Access-Jwt-Assertion': token() },
+      { 'Cf-Access-Jwt-Assertion': token('/tool-limited') },
       env,
     );
     assert.equal(denied.status, 200); // JSON-RPC errors travel in-band
@@ -328,7 +558,7 @@ async function runTests() {
     const response = await post(
       '/tool-limited',
       { jsonrpc: '2.0', id: 11, method: 'tools/list' },
-      { 'Cf-Access-Jwt-Assertion': token() },
+      { 'Cf-Access-Jwt-Assertion': token('/tool-limited') },
       env,
     );
     assert.equal(response.status, 200);
@@ -341,11 +571,37 @@ async function runTests() {
     assert.equal(declaredLength, Buffer.byteLength(text, 'utf8'));
   });
 
+  await check('filters tools/list delivered as SSE and fails closed on garbage', async () => {
+    const filtered = await post(
+      '/sse-route',
+      { jsonrpc: '2.0', id: 20, method: 'tools/list' },
+      { 'Cf-Access-Jwt-Assertion': token('/sse-route') },
+      env,
+    );
+    assert.equal(filtered.status, 200);
+    assert.match(filtered.headers.get('content-type') ?? '', /text\/event-stream/);
+    const sseText = await filtered.text();
+    const dataLine = sseText.split('\r\n').find((line) => line.startsWith('data: '));
+    assert.ok(dataLine, 'SSE data line missing');
+    const parsed = JSON.parse(dataLine.slice('data: '.length));
+    const names = parsed.result.tools.map((tool) => tool.name);
+    assert.deepEqual(names, ['echo_alpha', 'echo_beta'], 'denied tools must not be advertised over SSE');
+
+    const bad = await post(
+      '/sse-bad-route',
+      { jsonrpc: '2.0', id: 21, method: 'tools/list' },
+      { 'Cf-Access-Jwt-Assertion': token('/sse-bad-route') },
+      env,
+    );
+    assert.equal(bad.status, 502);
+    assert.equal((await bad.json()).error, 'tools_policy_unenforceable');
+  });
+
   await check('a denylist-only route also filters tools/list', async () => {
     const response = await post(
       '/deny-only',
       { jsonrpc: '2.0', id: 18, method: 'tools/list' },
-      { 'Cf-Access-Jwt-Assertion': token() },
+      { 'Cf-Access-Jwt-Assertion': token('/deny-only') },
       env,
     );
     assert.equal(response.status, 200);
@@ -357,7 +613,7 @@ async function runTests() {
   await check('injects identity headers only when the route opts in', async () => {
     await post(
       '/open-mcp',
-      { jsonrpc: '2.0', id: 12, method: 'ping' },
+      PING,
       { 'Cf-Access-Jwt-Assertion': token() },
       env,
     );
@@ -366,8 +622,8 @@ async function runTests() {
 
     await post(
       '/identity',
-      { jsonrpc: '2.0', id: 13, method: 'ping' },
-      { 'Cf-Access-Jwt-Assertion': token({ email: 'GARY@revrebel.io' }) },
+      PING,
+      { 'Cf-Access-Jwt-Assertion': token('/identity', { email: 'GARY@revrebel.io' }) },
       env,
     );
     const withIdentity = upstream.received.at(-1);
@@ -378,8 +634,8 @@ async function runTests() {
   await check('injects the upstream secret only from provisioned env, else denies', async () => {
     const withSecret = await post(
       '/secret',
-      { jsonrpc: '2.0', id: 14, method: 'ping' },
-      { 'Cf-Access-Jwt-Assertion': token() },
+      PING,
+      { 'Cf-Access-Jwt-Assertion': token('/secret') },
       { ...env, UPSTREAM_SECRET: 'provisioned-secret' },
     );
     assert.equal(withSecret.status, 200);
@@ -387,8 +643,8 @@ async function runTests() {
 
     const withoutSecret = await post(
       '/secret',
-      { jsonrpc: '2.0', id: 15, method: 'ping' },
-      { 'Cf-Access-Jwt-Assertion': token() },
+      PING,
+      { 'Cf-Access-Jwt-Assertion': token('/secret') },
       env,
     );
     assert.equal(withoutSecret.status, 502);
@@ -399,15 +655,19 @@ async function runTests() {
     const deadEnv = makeEnv(upstream.port, {
       dead: {
         path: '/dead',
-        aud: 'aud-open',
+        aud: 'aud-dead',
         upstream: 'http://127.0.0.1:1/mcp',
         allowedPrincipals: ['@revrebel.io'],
       },
     });
     const response = await post(
       '/dead',
-      { jsonrpc: '2.0', id: 16, method: 'ping' },
-      { 'Cf-Access-Jwt-Assertion': token() },
+      PING,
+      { 'Cf-Access-Jwt-Assertion': signAssertion({
+        privateKey: key.privateKey,
+        kid: key.keyId,
+        payload: assertionPayload({ iss: ISSUER, aud: 'aud-dead' }),
+      }) },
       deadEnv,
     );
     assert.equal(response.status, 502);

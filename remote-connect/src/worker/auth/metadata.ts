@@ -55,6 +55,9 @@ export function authorizationServerMetadata(config: GatewayAuthConfig): Record<s
     device_authorization_endpoint: `${issuer}/cdn-cgi/access/oauth/device_authorization`,
     revocation_endpoint: `${issuer}/cdn-cgi/access/oauth/revoke`,
     response_types_supported: ['code'],
+    // Matches the live tenant capture (test/sys11-oauth-validation/traces/
+    // p4-team-as-metadata.json).
+    response_modes_supported: ['query'],
     grant_types_supported: [
       'authorization_code',
       'refresh_token',

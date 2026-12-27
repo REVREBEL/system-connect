@@ -10,8 +10,12 @@
  *                         (issuer `https://<team>`, JWKS `https://<team>/cdn-cgi/access/certs`)
  * - `ACCESS_ISSUER_URL`   optional full issuer override
  * - `ACCESS_JWKS_URL`     optional JWKS endpoint override
- * - `GATEWAY_ROUTES_JSON` JSON array of route policies (see below)
+ * - `GATEWAY_ROUTES_JSON` JSON array of route policies (see below). Each
+ *                        route binds its own Access application `aud`;
+ *                        duplicate audiences across routes are rejected.
  * - `PUBLIC_BASE_URL`     optional absolute base URL for metadata identifiers
+ * - `GATEWAY_ALLOWED_ORIGINS` optional comma-separated origin allowlist for
+ *                        the Streamable HTTP Origin check (default: same origin)
  * - `GATEWAY_CLOCK_SKEW_SECONDS` exp/nbf tolerance (default 30)
  *
  * Route object:
@@ -262,6 +266,33 @@ export function parseGatewayConfig(env: Record<string, string | undefined>): Gat
     }
   }
 
+  // Origin allowlist for the MCP Streamable HTTP transport's DNS-rebinding
+  // protection: a present Origin outside this list is rejected with 403.
+  // Empty (unset) means "same origin as the request".
+  const allowedOrigins: string[] = [];
+  const originsRaw = (env.GATEWAY_ALLOWED_ORIGINS ?? '').trim();
+  if (originsRaw) {
+    for (const entry of originsRaw.split(',')) {
+      const candidate = entry.trim();
+      if (!candidate) continue;
+      try {
+        const parsedOrigin = new URL(candidate);
+        if (parsedOrigin.protocol !== 'https:' && parsedOrigin.protocol !== 'http:') {
+          errors.push(`GATEWAY_ALLOWED_ORIGINS entry "${candidate}" must be an http(s) origin`);
+          continue;
+        }
+        if (parsedOrigin.pathname !== '/' && parsedOrigin.pathname !== '') {
+          errors.push(`GATEWAY_ALLOWED_ORIGINS entry "${candidate}" must be an origin (no path)`);
+          continue;
+        }
+        // Normalize: scheme://host[:port], no trailing slash.
+        allowedOrigins.push(parsedOrigin.origin);
+      } catch {
+        errors.push(`GATEWAY_ALLOWED_ORIGINS entry "${candidate}" is not an absolute URL`);
+      }
+    }
+  }
+
   const routesRaw = (env.GATEWAY_ROUTES_JSON ?? '').trim();
   let routes: RoutePolicy[] = [];
   if (!routesRaw) {
@@ -285,6 +316,7 @@ export function parseGatewayConfig(env: Record<string, string | undefined>): Gat
         errors.push('GATEWAY_ROUTES_JSON must declare at least one route');
       }
       const seen = new Set<string>();
+      const seenAudiences = new Set<string>();
       parsedRoutes.forEach((entry, index) => {
         const result = parseRoute(entry, index);
         if (result.error) {
@@ -296,7 +328,19 @@ export function parseGatewayConfig(env: Record<string, string | undefined>): Gat
           errors.push(`route[${index}]: duplicate path "${route.path}"`);
           return;
         }
+        // Audience uniqueness is what makes route-token isolation real: if
+        // two routes shared an Access application audience, a token issued
+        // for one route would validate on the other. Each protected route
+        // must bind its own Access application.
+        if (seenAudiences.has(route.aud)) {
+          errors.push(
+            `route[${index}]: aud "${route.aud}" is already bound to another route; `
+            + 'each route must use its own Access application audience',
+          );
+          return;
+        }
         seen.add(route.path);
+        seenAudiences.add(route.aud);
         routes.push(route);
       });
     }
@@ -309,7 +353,7 @@ export function parseGatewayConfig(env: Record<string, string | undefined>): Gat
   return {
     ok: true,
     errors: [],
-    config: { issuer, jwksUrl, clockSkewSeconds, routes, publicBaseUrl },
+    config: { issuer, jwksUrl, clockSkewSeconds, routes, publicBaseUrl, allowedOrigins },
   };
 }
 
