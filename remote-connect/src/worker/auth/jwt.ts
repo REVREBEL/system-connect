@@ -190,8 +190,17 @@ export async function verifyAccessAssertion(
   const email = typeof payload.email === 'string' && payload.email.length > 0
     ? payload.email.toLowerCase()
     : undefined;
-  const subject = payload.sub !== undefined && payload.sub !== null ? String(payload.sub) : '';
-  if (!email && !subject) {
+
+  // Stable, nonempty, unique-per-identity principal key for session binding.
+  // `sub` when the assertion carries it; otherwise a namespaced derivation
+  // from the verified email, so email-only assertions never collapse into a
+  // shared empty subject (two different email-only principals would
+  // otherwise own the same sessions).
+  const rawSubject = payload.sub !== undefined && payload.sub !== null ? String(payload.sub) : '';
+  const subject = rawSubject.length > 0
+    ? rawSubject
+    : (email ? `email:${email}` : '');
+  if (!subject) {
     return fail('malformed', 'Assertion carries no principal');
   }
 

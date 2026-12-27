@@ -38,8 +38,15 @@ import { verifyAccessAssertion } from './auth/jwt.js';
 import { principalAllowed } from './auth/policy.js';
 import { buildChallenge } from './auth/challenge.js';
 import { handleMetadataRequest, resolveBaseUrl } from './auth/metadata.js';
+import { validateOrigin } from './auth/origin.js';
 import { proxyMcpRequest } from './proxy.js';
+import { resolveSessionStore } from './session-store-remote.js';
 import type { GatewayAuthConfig, RoutePolicy } from './auth/types.js';
+
+// Durable session-binding authority. Wrangler instantiates this class for
+// the SESSION_REGISTRY binding (see wrangler.toml); exporting it from the
+// entry module is what makes it deployable.
+export { SessionRegistryDO } from './sessions-do.js';
 
 /**
  * Configuration interface for the MCP gateway (builtin-server options).
@@ -171,6 +178,11 @@ async function handleRouteRequest(
     });
   }
 
+  // Transport-level guard: validate Origin before ANY dispatch — builtin
+  // and proxy alike — per the MCP Streamable HTTP DNS-rebinding protection.
+  const originResponse = validateOrigin(request, config.allowedOrigins);
+  if (originResponse) return originResponse;
+
   // Authorization gate: the signed Access assertion only. Opaque external
   // OAuth access tokens are rejected by verifyAccessAssertion.
   const assertion = request.headers.get('Cf-Access-Jwt-Assertion');
@@ -216,6 +228,7 @@ async function handleRouteRequest(
     principal: verified.principal,
     env,
     allowedOrigins: config.allowedOrigins,
+    store: resolveSessionStore(env),
   });
 }
 

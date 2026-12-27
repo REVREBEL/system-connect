@@ -25,7 +25,8 @@
 import assert from 'node:assert';
 import http from 'node:http';
 import gateway from '../dist/worker/index.js';
-import { sessionRegistry } from '../dist/worker/sessions.js';
+import { sessionRegistry, memorySessionStore } from '../dist/worker/sessions.js';
+import { SessionRegistryDO } from '../dist/worker/sessions-do.js';
 import {
   generateTestKey,
   signAssertion,
@@ -51,6 +52,8 @@ const ROUTE_AUD = {
   '/deny-only': 'aud-deny-only',
   '/sse-route': 'aud-sse',
   '/sse-bad-route': 'aud-sse-bad',
+  '/sse-priming': 'aud-sse-priming',
+  '/builtin-origin': 'aud-builtin-origin',
 };
 
 /** Start the unrelated local MCP upstream + JWKS endpoint. */
@@ -106,6 +109,25 @@ function startUpstream() {
         return;
       }
 
+      if (req.url === '/sse-priming') {
+        // MCP 2025-11-25 recommends an empty-data priming frame (id, no
+        // payload) before the discovery answer.
+        let message = null;
+        try {
+          message = JSON.parse(body);
+        } catch {
+          message = null;
+        }
+        const payload = JSON.stringify({
+          jsonrpc: '2.0',
+          id: message?.id ?? null,
+          result: { tools },
+        });
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end(`id: 1\r\ndata:\r\n\r\nevent: message\r\ndata: ${payload}\r\n\r\n`);
+        return;
+      }
+
       if (down) {
         res.writeHead(503).end('upstream down');
         return;
@@ -122,8 +144,15 @@ function startUpstream() {
       const method = message?.method;
 
       if (req.method === 'GET') {
+        // Simulate a resumed stream: replay an earlier tools/list result
+        // (with the denied tool included) followed by a keep-alive comment.
+        const replay = JSON.stringify({
+          jsonrpc: '2.0',
+          id: 5,
+          result: { tools },
+        });
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        res.end(': keep-alive\r\n\r\n');
+        res.end(`event: message\r\ndata: ${replay}\r\n\r\n: keep-alive\r\n\r\n`);
         return;
       }
       if (req.method === 'DELETE') {
@@ -232,6 +261,19 @@ function makeEnv(upstreamPort, routeOverrides = {}) {
       upstream: `http://127.0.0.1:${upstreamPort}/sse-bad`,
       allowedPrincipals: ['@revrebel.io'],
       deniedTools: ['linear_delete'],
+    },
+    {
+      path: '/sse-priming',
+      aud: ROUTE_AUD['/sse-priming'],
+      upstream: `http://127.0.0.1:${upstreamPort}/sse-priming`,
+      allowedPrincipals: ['@revrebel.io'],
+      allowedTools: ['echo_*'],
+    },
+    {
+      path: '/builtin-origin',
+      aud: ROUTE_AUD['/builtin-origin'],
+      upstream: 'builtin',
+      allowedPrincipals: ['@revrebel.io'],
     },
     ...Object.values(routeOverrides),
   ];
@@ -595,6 +637,115 @@ async function runTests() {
     );
     assert.equal(bad.status, 502);
     assert.equal((await bad.json()).error, 'tools_policy_unenforceable');
+  });
+
+  await check('preserves SSE priming frames on tools/list', async () => {
+    const response = await post(
+      '/sse-priming',
+      { jsonrpc: '2.0', id: 30, method: 'tools/list' },
+      { 'Cf-Access-Jwt-Assertion': token('/sse-priming') },
+      env,
+    );
+    assert.equal(response.status, 200, 'empty-data priming frames must not fail closed');
+    const text = await response.text();
+    assert.match(text, /id: 1/, 'priming frame id preserved');
+    assert.match(text, /data:\r?\n/, 'empty-data priming line preserved');
+    const dataLines = text.split(/\r?\n/).filter((line) => line.startsWith('data: ') && line.slice(6).trim().length > 0);
+    assert.equal(dataLines.length, 1);
+    const parsed = JSON.parse(dataLines[0].slice(6));
+    assert.deepEqual(parsed.result.tools.map((tool) => tool.name), ['echo_alpha', 'echo_beta']);
+  });
+
+  await check('filters resumed GET replays by route policy', async () => {
+    const init = await post(
+      '/tool-limited',
+      INITIALIZE,
+      { 'Cf-Access-Jwt-Assertion': token('/tool-limited') },
+      env,
+    );
+    const session = init.headers.get('mcp-session-id');
+    assert.ok(session);
+
+    // The upstream replays an earlier tools/list result containing the
+    // denied tool; the resumed stream must come back filtered.
+    const resume = await get(
+      '/tool-limited',
+      {
+        'Cf-Access-Jwt-Assertion': token('/tool-limited'),
+        'Mcp-Session-Id': session,
+        'Last-Event-ID': '42',
+      },
+      env,
+    );
+    assert.equal(resume.status, 200);
+    const text = await resume.text();
+    assert.ok(!text.includes('linear_delete'), 'denied tool leaked in the resumed replay');
+    const dataLines = text.split('\n').filter((line) => line.startsWith('data: ') && line.slice(6).trim().length > 0);
+    assert.equal(dataLines.length, 1);
+    const parsed = JSON.parse(dataLines[0].slice(6));
+    assert.deepEqual(parsed.result.tools.map((tool) => tool.name), ['echo_alpha', 'echo_beta']);
+    assert.ok(text.includes(': keep-alive'), 'stream framing preserved');
+  });
+
+  await check('refuses Last-Event-ID without a bound session', async () => {
+    const unbound = await get(
+      '/tool-limited',
+      { 'Cf-Access-Jwt-Assertion': token('/tool-limited'), 'Last-Event-ID': '42' },
+      env,
+    );
+    assert.equal(unbound.status, 400);
+    assert.equal((await unbound.json()).error, 'unbound_resume');
+    assert.equal(upstream.received.length, 0, 'unbound resume must not reach upstream');
+  });
+
+  await check('rejects disallowed Origin before builtin dispatch', async () => {
+    const response = await post(
+      '/builtin-origin',
+      INITIALIZE,
+      { Origin: 'https://evil.example', 'Cf-Access-Jwt-Assertion': token('/builtin-origin') },
+      env,
+    );
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).error, 'origin_not_allowed');
+    assert.equal(upstream.received.length, 0);
+  });
+
+  await check('sessions survive across Worker instances through the durable store', async () => {
+    // A Durable-Object-backed store is shared across isolates: a session
+    // captured by one Worker invocation resolves on another.
+    const store = new Map();
+    const doState = {
+      storage: {
+        async get(key) { return store.has(key) ? structuredClone(store.get(key)) : undefined; },
+        async put(key, value) { store.set(key, structuredClone(value)); },
+        async delete(key) { return store.delete(key); },
+      },
+    };
+    const doInstance = new SessionRegistryDO(doState, {});
+    const durableEnv = {
+      ...env,
+      SESSION_REGISTRY: {
+        idFromName: () => 'shared-sessions',
+        get: () => ({
+          fetch: (input, init) => doInstance.fetch(new Request(typeof input === 'string' ? input : input.url, init)),
+        }),
+      },
+    };
+
+    const init = await post('/open-mcp', INITIALIZE, { 'Cf-Access-Jwt-Assertion': token() }, durableEnv);
+    const session = init.headers.get('mcp-session-id');
+    assert.ok(session);
+    assert.equal(store.size, 1, 'binding must live in the durable store, not isolate memory');
+    assert.equal(memorySessionStore.size, 0);
+
+    // A second Worker invocation (simulated separate isolate) resolves it.
+    const resumed = await post(
+      '/open-mcp',
+      PING,
+      { 'Cf-Access-Jwt-Assertion': token(), 'Mcp-Session-Id': session },
+      durableEnv,
+    );
+    assert.equal(resumed.status, 200);
   });
 
   await check('a denylist-only route also filters tools/list', async () => {

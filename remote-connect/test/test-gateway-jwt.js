@@ -76,6 +76,36 @@ async function runTests() {
     assert.equal(result.principal.identityNonce, 'nonce-1');
   });
 
+  await check('email-only assertions get a stable namespaced subject; distinct emails never collide', async () => {
+    // Session binding keys identity by subject. An email-only assertion
+    // (no `sub`) must not yield a shared empty subject: it derives a stable
+    // `email:`-namespaced key from the verified email.
+    const gary = await verify(signAssertion({
+      privateKey: key.privateKey,
+      kid: key.keyId,
+      payload: assertionPayload({ iss: ISSUER, aud: AUD, sub: undefined, email: 'gary@revrebel.io' }),
+    }));
+    assert.equal(gary.ok, true, gary.detail);
+    assert.equal(gary.principal.subject, 'email:gary@revrebel.io');
+
+    const bob = await verify(signAssertion({
+      privateKey: key.privateKey,
+      kid: key.keyId,
+      payload: assertionPayload({ iss: ISSUER, aud: AUD, sub: undefined, email: 'bob@revrebel.io' }),
+    }));
+    assert.equal(bob.ok, true);
+    assert.equal(bob.principal.subject, 'email:bob@revrebel.io');
+    assert.notEqual(gary.principal.subject, bob.principal.subject, 'distinct email-only principals must not share a subject');
+
+    // The derived subject is stable across assertions for the same identity.
+    const garyAgain = await verify(signAssertion({
+      privateKey: key.privateKey,
+      kid: key.keyId,
+      payload: assertionPayload({ iss: ISSUER, aud: AUD, sub: undefined, email: 'GARY@revrebel.io' }),
+    }));
+    assert.equal(garyAgain.principal.subject, 'email:gary@revrebel.io');
+  });
+
   await check('accepts aud as an array', async () => {
     const token = signAssertion({
       privateKey: key.privateKey,

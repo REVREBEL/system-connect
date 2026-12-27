@@ -35,8 +35,9 @@ Request flow for a route request:
    denies everyone.
 5. **Origin check.** A present `Origin` header is validated against the
    allowlist (`GATEWAY_ALLOWED_ORIGINS`, default: same origin) per the MCP
-   Streamable HTTP DNS-rebinding protection; a mismatch is 403. Allowed
-   Origins are forwarded so the upstream can enforce its own check too.
+   Streamable HTTP DNS-rebinding protection; a mismatch is 403. This runs
+   before any dispatch — builtin and proxy alike. Allowed Origins are
+   forwarded so the upstream can enforce its own check too.
 6. **Proxy / builtin.** Traffic is proxied to the route's upstream with an
    allowlisted header set (see §4), or served by the gateway's own MCP server
    when the route's upstream is `builtin`. Upstream sessions are bound to the
@@ -171,20 +172,34 @@ replayed `Mcp-Session-Id` against a shared upstream credential would otherwise
 ride someone else's session. The gateway therefore:
 
 - Captures every `Mcp-Session-Id` the upstream issues during an authenticated
-  `initialize` and binds it to the principal's `sub`, the route path, and the
-  route's upstream URL.
+  `initialize` and binds it to the principal's stable subject key (`sub`, or
+  an `email:`-namespaced derivation for email-only assertions so distinct
+  identities never collapse into a shared empty subject), the route path, and
+  the route's upstream URL.
 - Enforces the binding on POST, GET (SSE/resume via `Last-Event-ID`) and
   DELETE: an id bound to another principal or a different upstream is 403;
-  an unknown id is 404 (fail closed in both cases). A fresh `initialize`
-  whose issued id collides with another principal's binding is refused (403).
+  an unknown id is 404 (fail closed in both cases). A `Last-Event-ID`
+  without a bound session is refused outright (400) — resumable streams
+  require an authenticated, bound session. A fresh `initialize` whose issued
+  id collides with another principal's binding is refused (403).
 - Releases the binding when the client successfully DELETEs the session.
 - Strips `Mcp-Session-Id` from any non-`initialize` response, so only a
   fresh initialize can introduce a session.
+- Applies the tool policy to resumed GET streams as well as original POSTs:
+  discovery answers are filtered incrementally as they stream (valid
+  streaming semantics, including MCP 2025-11-25 empty-data priming frames,
+  are preserved), so a replayed `tools/list` cannot re-advertise denied
+  tools.
 
-The registry is per-isolate: a session created on one Worker isolate is
-unknown to another and fails closed (404) rather than open. Route upstreams
-that never issue `Mcp-Session-Id` are unaffected. A Durable-Object-backed
-registry is the production follow-up for multi-isolate continuity (§9).
+**Storage authority.** Workers do not guarantee isolate continuity, so the
+production binding authority is a Durable Object (`SessionRegistryDO`, bound
+as `SESSION_REGISTRY` in `wrangler.toml`): shared across isolates,
+single-threaded (atomic ownership), storage-backed with a 24h TTL. Without
+the binding the gateway falls back to an explicit single-isolate memory
+store — a session created on one isolate is then unknown to another and
+fails closed (404) rather than open. That fallback is for local development
+and tests; any deployment expecting session/resume traffic must bind the
+Durable Object.
 
 ## 5. Client registration runbook
 
@@ -281,12 +296,18 @@ at registration with `invalid_redirect_uri`.
   `test/sys11-oauth-validation/traces/`), 401 challenge shape,
   unconfigured/disabled/unknown-route behavior (real Worker fetch).
 - `test/test-gateway-proxy.js` — end-to-end against a real local upstream:
-  header allowlist (no credential leaks), Origin validation, wrong-route/
-  expired/foreign principal rejection, tool allowlist enforcement, tools/list
-  filtering over JSON and SSE with fail-closed garbage handling, session
-  binding across principals/routes/methods including replay, resume and
-  termination, identity and secret injection, upstream failure denial
-  (real Worker fetch).
+  header allowlist (no credential leaks), Origin validation (including
+  before builtin dispatch), wrong-route/expired/foreign principal rejection,
+  tool allowlist enforcement, tools/list filtering over JSON and SSE with
+  fail-closed garbage handling and preserved priming frames, filtered
+  resumed-GET replays, unbound-resume refusal, session binding across
+  principals/routes/methods including replay, resume and termination,
+  sessions surviving across Worker instances through the durable store,
+  identity and secret injection, upstream failure denial (real Worker fetch).
+- `test/test-gateway-sessions.js` — the Durable Object authority and remote
+  store: bind/lookup/conflict/release contract, TTL expiry, and separate
+  instance semantics (shared DO resolves cross-instance; independent memory
+  stores fail closed — the dev fallback contract).
 
 Controlled Gemini Enterprise / ChatGPT validation against live tenants is
 operator work; the protocol-level behavior those clients depend on is proven
@@ -294,9 +315,10 @@ in SYS-11 (`docs/managed-oauth-validation.md` §6–§7) and pinned here.
 
 ## 9. Known gaps / follow-ups
 
-- The session-binding registry is per-isolate (fail-closed across isolates);
-  a Durable-Object-backed registry is the follow-up for multi-isolate session
-  continuity at scale.
+- The session-binding Durable Object is a single named instance
+  (`gateway-sessions`); at very large scale, shard by team/account if DO
+  hot-partition limits ever appear. The in-memory fallback remains
+  single-isolate by contract (fail-closed across isolates) — dev/tests only.
 - Managed OAuth is an open beta (SYS-11 §8.2): re-verify the
   `oauth_configuration` shape on account/plan changes.
 - The Gemini tool-discovery sign-in loop (SYS-11 §8.1) is a Google-side

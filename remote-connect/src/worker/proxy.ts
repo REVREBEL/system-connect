@@ -17,17 +17,23 @@
  *   secret denies the request (502) instead of forwarding unauthenticated.
  * - `tools/call` requests for tools outside the route policy are rejected
  *   with a JSON-RPC error before reaching the upstream; `tools/list`
- *   responses are filtered in every supported Streamable HTTP response
- *   format (JSON and SSE), and policy-bearing responses in any other
- *   format fail closed instead of advertising denied tools.
- * - `Mcp-Session-Id` is enforced against the gateway's session registry
- *   (sessions.ts): every session is bound to the verified principal, route
- *   and upstream, and mismatched ids on POST/GET/DELETE/resume are
- *   rejected — a replayed id cannot ride another principal's session.
+ *   discovery responses are filtered in every supported Streamable HTTP
+ *   response format — buffered for POST (JSON and SSE, fail closed on
+ *   unparseable discovery bodies) and stream-filtered for resumed GET
+ *   streams — and policy-bearing responses in any other format fail closed
+ *   instead of advertising denied tools.
+ * - `Mcp-Session-Id` is enforced against the gateway's session store
+ *   (sessions.ts / sessions-do.ts): every session is bound to the verified
+ *   principal, route and upstream, and mismatched ids on POST/GET/DELETE/
+ *   resume are rejected — a replayed id cannot ride another principal's
+ *   session. A `Last-Event-ID` without a bound session is refused outright:
+ *   resumable streams require an authenticated, bound session.
  */
 import type { Principal, RoutePolicy } from './auth/types.js';
 import { toolAllowed } from './auth/policy.js';
-import { sessionRegistry } from './sessions.js';
+import { validateOrigin } from './auth/origin.js';
+import type { SessionStore } from './sessions.js';
+import { bindingMatches } from './sessions.js';
 
 /** Headers copied to the upstream request. Everything else is dropped. */
 export const FORWARDED_REQUEST_HEADERS: readonly string[] = [
@@ -73,6 +79,8 @@ export interface ProxyRequest {
    * rejected with 403 per the MCP Streamable HTTP transport.
    */
   allowedOrigins: string[];
+  /** Session binding authority (Durable Object in production, memory in dev). */
+  store: SessionStore;
   options?: ProxyOptions;
 }
 
@@ -127,34 +135,6 @@ export function inspectJsonRpcBody(body: string): InspectedMessage[] | null {
   return messages;
 }
 
-/**
- * Validate a present Origin against the allowlist (MCP Streamable HTTP
- * DNS-rebinding protection). Absent Origin is fine (non-browser clients).
- * Returns null when allowed, or the 403 response.
- */
-export function validateOrigin(request: Request, allowedOrigins: string[]): Response | null {
-  const raw = request.headers.get('origin');
-  if (raw === null) return null;
-
-  let normalized: string;
-  try {
-    normalized = new URL(raw).origin;
-  } catch {
-    normalized = raw.trim().replace(/\/+$/, '');
-  }
-
-  // With no configured allowlist, same-origin requests are allowed.
-  const effective = allowedOrigins.length > 0
-    ? allowedOrigins
-    : [new URL(request.url).origin];
-  if (effective.includes(normalized)) return null;
-
-  return jsonResponse(403, {
-    error: 'origin_not_allowed',
-    error_description: 'Origin is not in the gateway allowlist',
-  });
-}
-
 function buildUpstreamHeaders(
   request: Request,
   route: RoutePolicy,
@@ -191,6 +171,10 @@ function filterUpstreamHeaders(response: Response): Headers {
     }
   });
   return headers;
+}
+
+function hasToolPolicy(route: RoutePolicy): boolean {
+  return route.allowedTools !== undefined || route.deniedTools !== undefined;
 }
 
 /** Filter a parsed `tools/list` result in place; returns the filtered list or null. */
@@ -244,11 +228,32 @@ async function filterToolsListJson(response: Response, route: RoutePolicy): Prom
 }
 
 /**
- * Filter a `tools/list` response carried as Server-Sent Events. The stream
- * is buffered (discovery responses are short), every `data:` payload must
- * parse, and JSON-RPC tool lists are filtered. Anything unexpected fails
- * closed: an unparseable discovery stream must not advertise tools the
- * route policy denies.
+ * Split one SSE event block into its non-data and data lines. Data lines are
+ * returned with the `data:` prefix and optional single space normalized
+ * away. Comment/`id`/`event`/`retry` lines are preserved verbatim.
+ */
+function splitSseBlock(block: string): { otherLines: string[]; dataLines: string[]; data: string } {
+  const otherLines: string[] = [];
+  const dataLines: string[] = [];
+  // Buffered blocks keep their original CRLFs; the stream filter's buffer
+  // is normalized to LF — splitting on either terminator handles both.
+  for (const line of block.split(/\r?\n/)) {
+    if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).replace(/^ /, ''));
+    } else {
+      otherLines.push(line);
+    }
+  }
+  return { otherLines, dataLines, data: dataLines.join('\n') };
+}
+
+/**
+ * Buffered filter for a POST `tools/list` response carried as SSE. The
+ * stream is short (a single discovery answer), so it is buffered, every
+ * non-empty `data:` payload must parse, and tool lists are filtered. Empty
+ * `data:` payloads — the priming frames MCP 2025-11-25 recommends — pass
+ * through untouched. Anything else unexpected fails closed: an unparseable
+ * discovery body must not advertise tools the route policy denies.
  */
 async function filterToolsListSse(response: Response, route: RoutePolicy): Promise<Response> {
   const text = await response.text();
@@ -260,20 +265,12 @@ async function filterToolsListSse(response: Response, route: RoutePolicy): Promi
       outBlocks.push(block);
       continue;
     }
-    const otherLines: string[] = [];
-    const dataLines: string[] = [];
-    for (const line of block.split(/\r?\n/)) {
-      if (line.startsWith('data:')) {
-        dataLines.push(line.slice(5).replace(/^ /, ''));
-      } else {
-        otherLines.push(line);
-      }
-    }
-    if (dataLines.length === 0) {
+    const { otherLines, dataLines, data } = splitSseBlock(block);
+    if (dataLines.length === 0 || data.trim().length === 0) {
+      // No payload (priming frame, comment-only or id-only event): keep as-is.
       outBlocks.push(block);
       continue;
     }
-    const data = dataLines.join('\n');
     let parsed: unknown;
     try {
       parsed = JSON.parse(data);
@@ -296,7 +293,6 @@ async function filterToolsListSse(response: Response, route: RoutePolicy): Promi
 
   const headers = filterUpstreamHeaders(response);
   headers.delete('content-length');
-  // The body is re-emitted as plain (decoded) text.
   headers.delete('content-encoding');
   headers.set('content-type', 'text/event-stream');
   const body = outBlocks.join('\r\n\r\n');
@@ -309,7 +305,68 @@ async function filterToolsListSse(response: Response, route: RoutePolicy): Promi
 }
 
 /**
- * Enforce the route tool policy on a `tools/list` response across the
+ * Incremental SSE filter for streamed (GET/resume) responses: preserves
+ * valid streaming semantics — events are filtered as they arrive, comment
+ * lines, `id:` lines and empty-data priming frames pass through untouched —
+ * while any JSON-RPC tool list in the stream is filtered to the route
+ * policy. Off-spec non-JSON payloads cannot be rendered as tool
+ * descriptions by MCP clients and pass through; a stream that stops being
+ * well-formed after carrying policy-relevant content is terminated rather
+ * than leaked.
+ */
+export function createSsePolicyStream(route: RoutePolicy): TransformStream<Uint8Array, Uint8Array> {
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  let buffer = '';
+
+  const processBlock = (block: string, controller: TransformStreamDefaultController<Uint8Array>): void => {
+    const { otherLines, dataLines, data } = splitSseBlock(block);
+    if (dataLines.length > 0 && data.trim().length > 0) {
+      let parsed: unknown;
+      let parsedOk = true;
+      try {
+        parsed = JSON.parse(data);
+      } catch {
+        parsedOk = false;
+      }
+      if (parsedOk && typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        const replacement = filterToolsInMessage(route, parsed as Record<string, unknown>);
+        if (replacement) {
+          const out = [...otherLines, `data: ${JSON.stringify(replacement)}`].join('\n');
+          controller.enqueue(encoder.encode(`${out}\n\n`));
+          return;
+        }
+      }
+    }
+    // Unfiltered (or non-message) event: re-emit verbatim.
+    const out = [...otherLines, ...dataLines.map((line) => `data: ${line}`)].join('\n');
+    controller.enqueue(encoder.encode(`${out}\n\n`));
+  };
+
+  return new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      buffer += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, '\n');
+      let separator = buffer.indexOf('\n\n');
+      while (separator >= 0) {
+        const block = buffer.slice(0, separator);
+        buffer = buffer.slice(separator + 2);
+        if (block.trim().length > 0) {
+          processBlock(block, controller);
+        }
+        separator = buffer.indexOf('\n\n');
+      }
+    },
+    flush(controller) {
+      buffer += decoder.decode();
+      if (buffer.trim().length > 0) {
+        processBlock(buffer, controller);
+      }
+    },
+  });
+}
+
+/**
+ * Enforce the route tool policy on a POST `tools/list` response across the
  * response formats Streamable HTTP allows. Formats that cannot carry a
  * policy check fail closed.
  */
@@ -323,6 +380,37 @@ async function enforceToolsListPolicy(response: Response, route: RoutePolicy): P
     return filterToolsListSse(response, route);
   }
   // No body at all: nothing is advertised, pass through.
+  const bodyPreview = (await response.clone().text()).trim();
+  if (bodyPreview.length === 0) return response;
+  return jsonResponse(502, {
+    error: 'tools_policy_unenforceable',
+    error_description: `Route "${route.path}" tool policy cannot be enforced on content-type "${contentType.split(';')[0]}"`,
+  });
+}
+
+/**
+ * Enforce the route tool policy on a GET response (SSE stream, possibly a
+ * resumed replay of earlier messages). JSON answers are filtered as a
+ * whole; event streams are filtered incrementally so valid streaming
+ * semantics survive; anything else with a body fails closed.
+ */
+async function enforceDiscoveryPolicyGet(response: Response, route: RoutePolicy): Promise<Response> {
+  if (response.status === 202 || response.status === 204) return response;
+  const contentType = response.headers.get('content-type') ?? '';
+  if (contentType.includes('application/json')) {
+    return filterToolsListJson(response, route);
+  }
+  if (contentType.includes('text/event-stream')) {
+    if (!response.body) return response;
+    const headers = filterUpstreamHeaders(response);
+    // Streaming length is unknown; let the runtime frame the response.
+    headers.delete('content-length');
+    return new Response(response.body.pipeThrough(createSsePolicyStream(route)), {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
   const bodyPreview = (await response.clone().text()).trim();
   if (bodyPreview.length === 0) return response;
   return jsonResponse(502, {
@@ -390,19 +478,37 @@ export async function proxyMcpRequest(input: ProxyRequest): Promise<Response> {
     });
   }
 
+  // Resumable streams require a bound session: a Last-Event-ID without an
+  // Mcp-Session-Id is refused instead of reaching the upstream unbound.
+  const lastEventId = request.headers.get('last-event-id');
+  const clientSessionId = request.headers.get('mcp-session-id');
+  if (lastEventId !== null && !clientSessionId) {
+    return jsonResponse(400, {
+      error: 'unbound_resume',
+      error_description: 'Last-Event-ID requires an authenticated bound session; re-initialize',
+    });
+  }
+
   // Session binding: a client-supplied Mcp-Session-Id (POST, GET, DELETE or
   // resume via Last-Event-ID) must belong to this principal on this route's
   // upstream. Unknown ids fail closed (404); foreign ids are refused (403).
-  const clientSessionId = request.headers.get('mcp-session-id');
   if (clientSessionId) {
-    const binding = sessionRegistry.lookup(route.path, clientSessionId);
+    let binding;
+    try {
+      binding = await input.store.lookup(route.path, clientSessionId);
+    } catch {
+      return jsonResponse(503, {
+        error: 'session_store_unavailable',
+        error_description: 'Session binding authority could not be reached',
+      });
+    }
     if (!binding) {
       return jsonResponse(404, {
         error: 'unknown_session',
         error_description: 'Session id is not bound to this route; re-initialize',
       });
     }
-    if (!sessionRegistry.matches(binding, principal.subject, route.upstream.url)) {
+    if (!bindingMatches(binding, principal.subject, route.upstream.url!)) {
       return jsonResponse(403, {
         error: 'session_forbidden',
         error_description: 'Session id belongs to a different principal or upstream',
@@ -434,10 +540,18 @@ export async function proxyMcpRequest(input: ProxyRequest): Promise<Response> {
   if (isFreshInitialize) {
     const issuedSessionId = upstreamResponse.headers.get('mcp-session-id');
     if (issuedSessionId) {
-      const bindResult = sessionRegistry.bind(route.path, route.upstream.url!, issuedSessionId, {
-        subject: principal.subject,
-        email: principal.email,
-      });
+      let bindResult;
+      try {
+        bindResult = await input.store.bind(route.path, route.upstream.url!, issuedSessionId, {
+          subject: principal.subject,
+          email: principal.email,
+        });
+      } catch {
+        return jsonResponse(503, {
+          error: 'session_store_unavailable',
+          error_description: 'Session binding authority could not be reached',
+        });
+      }
       if (!bindResult.ok) {
         // The upstream issued an id already bound to another principal:
         // refuse rather than hand one caller another's session.
@@ -462,16 +576,24 @@ export async function proxyMcpRequest(input: ProxyRequest): Promise<Response> {
   // Release the binding when the client terminates the session.
   if (method === 'DELETE' && clientSessionId
     && upstreamResponse.status >= 200 && upstreamResponse.status < 300) {
-    sessionRegistry.release(route.path, clientSessionId);
+    try {
+      await input.store.release(route.path, clientSessionId);
+    } catch {
+      // Best-effort: a released-late binding expires via TTL regardless.
+    }
   }
 
-  // Filter when either list is configured: a denylist-only route should not
-  // advertise the tools it refuses to call, either.
+  // Discovery policy enforcement. POST tools/list is buffered and strict;
+  // GET responses (including resumed replays) are filtered in whatever
+  // format they arrive, on routes that configure a tool policy.
   const wantsToolsListFilter = method === 'POST'
-    && (route.allowedTools !== undefined || route.deniedTools !== undefined)
+    && hasToolPolicy(route)
     && postMessages?.some((message) => message.method === 'tools/list') === true;
   if (wantsToolsListFilter) {
     return enforceToolsListPolicy(upstreamResponse, route);
+  }
+  if (method === 'GET' && hasToolPolicy(route)) {
+    return enforceDiscoveryPolicyGet(upstreamResponse, route);
   }
 
   return new Response(upstreamResponse.body, {

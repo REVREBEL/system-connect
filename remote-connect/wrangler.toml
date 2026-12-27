@@ -7,6 +7,18 @@ main = "src/worker/index.ts"
 [env.development]
 alias = "localhost"
 
+# Durable session-binding authority (SYS-13): sessions/resume survive
+# isolate eviction. Without this binding the gateway falls back to an
+# explicit single-isolate memory store (dev/tests only — sessions then fail
+# closed across isolates).
+[[durable_objects.bindings]]
+name = "SESSION_REGISTRY"
+class_name = "SessionRegistryDO"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["SessionRegistryDO"]
+
 [env.production]
 
 [vars]
