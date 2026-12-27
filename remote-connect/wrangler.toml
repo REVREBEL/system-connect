@@ -4,6 +4,30 @@ compatibility_date = "2026-12-17"
 
 main = "src/worker/index.ts"
 
+# Durable session-binding authority (SYS-13): sessions/resume survive
+# isolate eviction. Named environments do NOT inherit top-level bindings
+# (Cloudflare Durable Objects / environments reference), so the binding is
+# declared for the default environment and for every named environment.
+# Without a binding the gateway requires GATEWAY_ALLOW_MEMORY_SESSIONS=true
+# to use the single-isolate dev/test fallback; otherwise session operations
+# fail closed (503) — production can never silently select the fallback.
+[[durable_objects.bindings]]
+name = "SESSION_REGISTRY"
+class_name = "SessionRegistryDO"
+
+[[env.development.durable_objects.bindings]]
+name = "SESSION_REGISTRY"
+class_name = "SessionRegistryDO"
+
+[[env.production.durable_objects.bindings]]
+name = "SESSION_REGISTRY"
+class_name = "SessionRegistryDO"
+
+# Migrations are worker-scoped, not environment-scoped.
+[[migrations]]
+tag = "v1"
+new_classes = ["SessionRegistryDO"]
+
 [env.development]
 alias = "localhost"
 
@@ -12,3 +36,19 @@ alias = "localhost"
 [vars]
 PORT = "8080"
 MAX_CONNECTIONS = "100"
+
+# Gateway authorization (SYS-13) — see docs/gateway-authorization.md.
+# Without GATEWAY_ROUTES_JSON the gateway answers 503 (secure default).
+# ACCESS_TEAM_DOMAIN = "revrebel.cloudflareaccess.com"
+# PUBLIC_BASE_URL = "https://mcp.example.com"
+# GATEWAY_ROUTES_JSON = """[
+#   {
+#     "path": "/linear-mcp",
+#     "aud": "<access-app-aud-for-linear-route>",
+#     "upstream": "https://linear-mcp.example.workers.dev/mcp",
+#     "allowedPrincipals": ["@revrebel.io"]
+#   }
+# ]"""
+# Upstream bearer credentials are Worker secrets, never vars:
+#   wrangler secret put REMOTE_UPSTREAM_SECRET
+# then reference them from a route: "upstream": { "url": "...", "authEnv": "REMOTE_UPSTREAM_SECRET" }
