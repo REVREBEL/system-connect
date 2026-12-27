@@ -11,7 +11,8 @@
     "src/types.ts",
     "src/ui/file-preview/src/model.ts",
     "src/ui/file-preview/src/types.ts",
-    "src/utils/files/base.ts"
+    "src/utils/files/base.ts",
+    "src/worker/auth/types.ts"
   ],
   "exclude-after-remap": true,
   "reporter": [

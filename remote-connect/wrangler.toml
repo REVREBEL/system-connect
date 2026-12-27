@@ -12,3 +12,19 @@ alias = "localhost"
 [vars]
 PORT = "8080"
 MAX_CONNECTIONS = "100"
+
+# Gateway authorization (SYS-13) — see docs/gateway-authorization.md.
+# Without GATEWAY_ROUTES_JSON the gateway answers 503 (secure default).
+# ACCESS_TEAM_DOMAIN = "revrebel.cloudflareaccess.com"
+# PUBLIC_BASE_URL = "https://mcp.example.com"
+# GATEWAY_ROUTES_JSON = """[
+#   {
+#     "path": "/linear-mcp",
+#     "aud": "<access-app-aud-for-linear-route>",
+#     "upstream": "https://linear-mcp.example.workers.dev/mcp",
+#     "allowedPrincipals": ["@revrebel.io"]
+#   }
+# ]"""
+# Upstream bearer credentials are Worker secrets, never vars:
+#   wrangler secret put REMOTE_UPSTREAM_SECRET
+# then reference them from a route: "upstream": { "url": "...", "authEnv": "REMOTE_UPSTREAM_SECRET" }

@@ -1,49 +1,48 @@
+/**
+ * System Connect MCP Gateway — standalone Cloudflare Worker (SYS-12/SYS-13).
+ *
+ * A reusable, configuration-driven MCP gateway. Each registered route maps a
+ * public path (e.g. `/linear-mcp`, `/figma`, `/remote-connect`) to an upstream
+ * MCP server or the gateway's own builtin server. Every route inherits the
+ * gateway's authorization (SYS-11 decision: Cloudflare Access Managed OAuth):
+ *
+ * 1. Public OAuth discovery metadata (RFC 9728 protected resource, RFC 8414
+ *    authorization server) is served per route.
+ * 2. Unauthenticated route requests get the Access-shaped 401 challenge.
+ * 3. Requests must carry a signed `Cf-Access-Jwt-Assertion`; the gateway
+ *    validates it against the team JWKS, issuer, the route's Access
+ *    application audience, expiration, and route principal policy. Opaque
+ *    external OAuth access tokens are never accepted as JWTs.
+ * 4. Authenticated traffic is proxied with an allowlisted header set — client
+ *    bearer tokens and cookies never reach upstreams — with tool-level policy
+ *    enforced on `tools/call` / `tools/list`.
+ *
+ * Adding a new MCP requires no OAuth code changes: register an Access
+ * application, add a route entry to `GATEWAY_ROUTES_JSON`, and (for
+ * confidential clients) register the client once via Managed OAuth DCR. See
+ * docs/gateway-authorization.md.
+ */
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import {
-  LATEST_PROTOCOL_VERSION,
-  SUPPORTED_PROTOCOL_VERSIONS,
-  RequestSchema,
-} from '@modelcontextprotocol/sdk/types.js';
-import { z } from 'zod/v4';
 import {
   COMPATIBLE_PROTOCOL_VERSIONS,
   MODERN_PROTOCOL_VERSION,
-  negotiateInitializeProtocolVersion,
   ProtocolCompatibility,
-  PROTOCOL_VERSION_HEADER,
-  METHOD_HEADER,
   registerProtocolCompatibility,
 } from '../protocol-compat.js';
 import {
   WebStandardStreamableHTTPServerTransport,
 } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-
-// MCP method constants
-const METHOD_INITIALIZE = 'initialize';
-const METHOD_TOOLS_LIST = 'tools/list';
-const METHOD_TOOLS_CALL = 'tools/call';
-const METHOD_RESOURCES_LIST = 'resources/list';
-const METHOD_RESOURCES_READ = 'resources/read';
-const METHOD_PROMPTS_LIST = 'prompts/list';
-
-// Discovery document for MCP
-const DISCOVERY_DOCUMENT = {
-  protocolVersion: MODERN_PROTOCOL_VERSION,
-  protocolVersions: COMPATIBLE_PROTOCOL_VERSIONS,
-  capabilities: {
-    tools: {},
-    resources: {},
-    prompts: {},
-  },
-  serverInfo: {
-    name: 'system-connect-mcp-gateway',
-    version: '0.3.9',
-  },
-  instructions: 'System Connect MCP Gateway - standalone Cloudflare Worker for MCP over HTTP',
-};
+import { parseGatewayConfig, matchRoute } from './auth/config.js';
+import { JwksClient } from './auth/jwks.js';
+import { verifyAccessAssertion } from './auth/jwt.js';
+import { principalAllowed } from './auth/policy.js';
+import { buildChallenge } from './auth/challenge.js';
+import { handleMetadataRequest, resolveBaseUrl } from './auth/metadata.js';
+import { proxyMcpRequest } from './proxy.js';
+import type { GatewayAuthConfig, RoutePolicy } from './auth/types.js';
 
 /**
- * Configuration interface for the MCP gateway
+ * Configuration interface for the MCP gateway (builtin-server options).
  */
 export interface McpGatewayConfig {
   /** Maximum number of concurrent connections */
@@ -55,9 +54,9 @@ export interface McpGatewayConfig {
 }
 
 /**
- * Get configuration from environment variables with defaults
+ * Get builtin-server configuration from environment variables with defaults
  */
-function getMcpGatewayConfig(env: Record<string, string>): McpGatewayConfig {
+export function getMcpGatewayConfig(env: Record<string, string>): McpGatewayConfig {
   return {
     maxConnections: env.MAX_CONNECTIONS ? parseInt(env.MAX_CONNECTIONS, 10) : 100,
     defaultProtocolVersion: env.DEFAULT_PROTOCOL_VERSION || MODERN_PROTOCOL_VERSION,
@@ -66,9 +65,10 @@ function getMcpGatewayConfig(env: Record<string, string>): McpGatewayConfig {
 }
 
 /**
- * Initialize the MCP server with protocol compatibility and request handlers
+ * Initialize the builtin MCP server with protocol compatibility and request
+ * handlers, used for routes with `upstream: "builtin"`.
  */
-function createMcpServer(config: McpGatewayConfig = {}): {
+export function createMcpServer(config: McpGatewayConfig = {}): {
   server: Server;
   protocolCompat: ProtocolCompatibility;
   transport: WebStandardStreamableHTTPServerTransport;
@@ -106,54 +106,143 @@ function createMcpServer(config: McpGatewayConfig = {}): {
   return { server, protocolCompat, transport };
 }
 
-export default {
-  async fetch(request: Request, env: Record<string, string>, ctx: any): Promise<Response> {
-    const url = new URL(request.url);
-    const config = getMcpGatewayConfig(env);
+interface BuiltinGateway {
+  server: Server;
+  protocolCompat: ProtocolCompatibility;
+  transport: WebStandardStreamableHTTPServerTransport;
+}
 
-    // Only handle /mcp path
-    if (url.pathname !== '/mcp') {
+/** One JWKS client per endpoint, cached across requests in this isolate. */
+const jwksClients = new Map<string, JwksClient>();
+
+function getJwksClient(config: GatewayAuthConfig): JwksClient {
+  const existing = jwksClients.get(config.jwksUrl);
+  if (existing) return existing;
+  const client = new JwksClient({ url: config.jwksUrl });
+  jwksClients.set(config.jwksUrl, client);
+  return client;
+}
+
+function getBuiltinGateway(env: Record<string, string>): BuiltinGateway {
+  const existing = (globalThis as Record<string, unknown>).__mcpGateway__ as BuiltinGateway | undefined;
+  if (existing) return existing;
+  const created = createMcpServer(getMcpGatewayConfig(env));
+  (globalThis as Record<string, unknown>).__mcpGateway__ = created;
+  return created;
+}
+
+async function handleBuiltinRoute(request: Request, env: Record<string, string>): Promise<Response> {
+  const { transport } = getBuiltinGateway(env);
+  try {
+    return await transport.handleRequest(request);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Internal error';
+    return new Response(JSON.stringify({
+      jsonrpc: '2.0',
+      error: {
+        code: -32603,
+        message,
+      },
+    }), {
+      headers: { 'Content-Type': 'application/json' },
+      status: 500,
+    });
+  }
+}
+
+function jsonError(status: number, body: Record<string, unknown>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+async function handleRouteRequest(
+  request: Request,
+  env: Record<string, string>,
+  config: GatewayAuthConfig,
+  route: RoutePolicy,
+  baseUrl: string,
+): Promise<Response> {
+  if (!route.enabled) {
+    return jsonError(403, {
+      error: 'route_disabled',
+      error_description: `Route "${route.path}" is disabled`,
+    });
+  }
+
+  // Authorization gate: the signed Access assertion only. Opaque external
+  // OAuth access tokens are rejected by verifyAccessAssertion.
+  const assertion = request.headers.get('Cf-Access-Jwt-Assertion');
+  if (!assertion) {
+    return buildChallenge({
+      publicBaseUrl: baseUrl,
+      routePath: route.path,
+      description: 'Missing or invalid access token',
+    });
+  }
+
+  const jwks = getJwksClient(config);
+  const verified = await verifyAccessAssertion(assertion, {
+    issuer: config.issuer,
+    aud: route.aud,
+    jwks,
+    clockSkewSeconds: config.clockSkewSeconds,
+  });
+
+  if (!verified.ok || !verified.principal) {
+    return buildChallenge({
+      publicBaseUrl: baseUrl,
+      routePath: route.path,
+      description: verified.detail ?? 'Missing or invalid access token',
+    });
+  }
+
+  // Route principal policy: deny by default.
+  if (!principalAllowed(verified.principal, route.allowedPrincipals)) {
+    return jsonError(403, {
+      error: 'forbidden',
+      error_description: 'Principal is not allowed on this route',
+    });
+  }
+
+  if (route.upstream.kind === 'builtin') {
+    return handleBuiltinRoute(request, env);
+  }
+
+  return proxyMcpRequest({
+    request,
+    route,
+    principal: verified.principal,
+    env,
+  });
+}
+
+export default {
+  async fetch(request: Request, env: Record<string, string>, _ctx: unknown): Promise<Response> {
+    const url = new URL(request.url);
+
+    const configResult = parseGatewayConfig(env);
+    if (!configResult.ok || !configResult.config) {
+      // Operator-facing detail goes to logs, never to the client.
+      console.error('[gateway] configuration invalid:', configResult.errors.join('; '));
+      return jsonError(503, {
+        error: 'gateway_not_configured',
+        error_description: 'The MCP gateway is not configured; see operator logs',
+      });
+    }
+    const config = configResult.config;
+    const baseUrl = resolveBaseUrl(config, url);
+
+    // Public OAuth discovery metadata (no authentication required).
+    const metadataResponse = handleMetadataRequest(config, url);
+    if (metadataResponse) return metadataResponse;
+
+    const route = matchRoute(config, url.pathname);
+    if (!route) {
       return new Response('Not Found', { status: 404 });
     }
 
-    // Initialize MCP server if not already done
-    let server: Server;
-    let protocolCompat: ProtocolCompatibility;
-    let transport: WebStandardStreamableHTTPServerTransport;
-
-    if (!globalThis.__mcpGateway__) {
-      const mcp = createMcpServer(config);
-      server = mcp.server;
-      protocolCompat = mcp.protocolCompat;
-      transport = mcp.transport;
-
-      // Store on global for persistence within this worker instance
-      // @ts-ignore - global augmentation
-      globalThis.__mcpGateway__ = { server, protocolCompat, transport };
-    } else {
-      const mcp = globalThis.__mcpGateway__;
-      server = mcp.server;
-      protocolCompat = mcp.protocolCompat;
-      transport = mcp.transport;
-    }
-
-    // Handle the request using the Streamable HTTP transport
-    // This will properly parse MCP messages and return appropriate responses
-    try {
-      const response = await transport.handleRequest(request);
-      return response;
-    } catch (error: any) {
-      // Handle transport errors
-      return new Response(JSON.stringify({
-        jsonrpc: '2.0',
-        error: {
-          code: -32603,
-          message: error.message || 'Internal error',
-        },
-      }), {
-        headers: { 'Content-Type': 'application/json' },
-        status: 500,
-      });
-    }
+    return handleRouteRequest(request, env, config, route, baseUrl);
   },
 } as any;
