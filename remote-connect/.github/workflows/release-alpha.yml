@@ -40,7 +40,7 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - &setup_node
         uses: actions/setup-node@v4
         with:
@@ -64,7 +64,7 @@ jobs:
       sha: ${{ steps.checkout.outputs.commit }}
     steps:
       - id: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.cut_alpha.outputs.sha || github.sha }}
           persist-credentials: false
@@ -110,7 +110,7 @@ jobs:
     env:
       VERSION: ${{ needs.test_alpha.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.test_alpha.outputs.sha }}
           persist-credentials: false

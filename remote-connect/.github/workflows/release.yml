@@ -191,7 +191,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ steps.mode.outputs.ref }}
 
@@ -400,7 +400,7 @@ jobs:
     steps:
       - &checkout_release
         name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.publish_ref }}
 
