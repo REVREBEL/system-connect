@@ -60,6 +60,7 @@ OAuth code changes are needed to add a route.
 | `GATEWAY_ROUTES_JSON` | yes | JSON array of route policies (below). Each route binds its own Access application `aud`; reused audiences are rejected. |
 | `PUBLIC_BASE_URL` | no | Absolute base URL for metadata `resource` identifiers and 401 `resource_metadata` URLs; defaults to the request origin. |
 | `GATEWAY_ALLOWED_ORIGINS` | no | Comma-separated origin allowlist for the Streamable HTTP Origin check (no paths). Unset means "same origin as the request". |
+| `GATEWAY_ALLOW_MEMORY_SESSIONS` | no | Set `true` to explicitly opt into the single-isolate memory session store (dev/tests only). Without it and without the `SESSION_REGISTRY` Durable Object binding, session operations fail closed (503). |
 | `GATEWAY_CLOCK_SKEW_SECONDS` | no | `exp`/`nbf` tolerance, 0–600, default 30. |
 | `MAX_CONNECTIONS`, `DEFAULT_PROTOCOL_VERSION`, `ENABLE_SSE` | no | Builtin-server options carried over from SYS-12. |
 
@@ -193,13 +194,25 @@ ride someone else's session. The gateway therefore:
 
 **Storage authority.** Workers do not guarantee isolate continuity, so the
 production binding authority is a Durable Object (`SessionRegistryDO`, bound
-as `SESSION_REGISTRY` in `wrangler.toml`): shared across isolates,
-single-threaded (atomic ownership), storage-backed with a 24h TTL. Without
-the binding the gateway falls back to an explicit single-isolate memory
-store — a session created on one isolate is then unknown to another and
-fails closed (404) rather than open. That fallback is for local development
-and tests; any deployment expecting session/resume traffic must bind the
-Durable Object.
+as `SESSION_REGISTRY`): shared across isolates, single-threaded (atomic
+ownership), storage-backed with a 24h TTL that is applied inside both
+`bind` and `lookup` (an abandoned expired binding never blocks a valid
+re-initialization). The binding is declared per environment in
+`wrangler.toml` — named environments do not inherit top-level bindings.
+
+There is no silent fallback: without the `SESSION_REGISTRY` binding, session
+operations fail closed (503) unless `GATEWAY_ALLOW_MEMORY_SESSIONS=true`
+explicitly opts into the single-isolate memory store (local development and
+tests only; a session created on one isolate is unknown to another and fails
+closed, 404, rather than open). Any deployment expecting session/resume
+traffic must bind the Durable Object.
+
+**SSE handling.** The stream filter normalizes CRLF, CR and LF across chunk
+boundaries (a `\r` at a chunk edge is held until the next chunk resolves
+whether it began a CRLF pair), filters JSON-RPC tool lists incrementally,
+and fails closed (terminates the stream) on malformed non-empty `data:`
+payloads. Empty-data priming frames, comment lines and `id:` lines pass
+through untouched in both the buffered POST path and the streamed GET path.
 
 ## 5. Client registration runbook
 

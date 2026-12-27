@@ -16,9 +16,14 @@
  */
 import assert from 'node:assert';
 import { SessionRegistryDO } from '../dist/worker/sessions-do.js';
-import { RemoteSessionStore } from '../dist/worker/session-store-remote.js';
+import {
+  RemoteSessionStore,
+  DeniedSessionStore,
+  resolveSessionStore,
+} from '../dist/worker/session-store-remote.js';
 import {
   MemorySessionStore,
+  memorySessionStore,
   SESSION_TTL_MS,
   bindingMatches,
 } from '../dist/worker/sessions.js';
@@ -162,6 +167,83 @@ async function runTests() {
     await storeA.release('/open', 'sess-y');
     assert.equal(await storeA.lookup('/open', 'sess-y'), null);
     assert.equal(storeA.size, 0);
+  });
+
+  await check('RemoteSessionStore surfaces release failures', async () => {
+    const failingStub = { fetch: async () => new Response('boom', { status: 500 }) };
+    const store = new RemoteSessionStore(failingStub);
+    await assert.rejects(() => store.release('/r', 'sess'), /release failed with status 500/);
+    // bind and lookup fail closed the same way.
+    await assert.rejects(() => store.bind('/r', 'https://up/mcp', 's', { subject: 'x' }), /bind failed/);
+    await assert.rejects(() => store.lookup('/r', 's'), /lookup failed/);
+  });
+
+  await check('DO bind rebinds an expired owner instead of conflicting', async () => {
+    // An abandoned expired binding must not block a valid re-initialization
+    // when the upstream reuses the id: the TTL is applied inside bind,
+    // before comparing ownership.
+    const state = createFakeDoState();
+    const doInstance = new SessionRegistryDO(state, {});
+    state._store.set('session:/r\u0000sess-e', {
+      subject: 'subject-alice',
+      routePath: '/r',
+      upstreamUrl: 'https://up.example/mcp',
+      createdAt: Date.now() - SESSION_TTL_MS - 3600_000, // 25h stale
+    });
+
+    const bindResponse = await doInstance.fetch(new Request('https://do.local/bind', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        routePath: '/r',
+        upstreamUrl: 'https://up.example/mcp',
+        sessionId: 'sess-e',
+        subject: 'subject-bob',
+        email: 'bob@revrebel.io',
+      }),
+    }));
+    assert.equal(bindResponse.status, 200, 'expired owner must not produce a conflict');
+    const found = await (await doInstance.fetch(
+      new Request('https://do.local/lookup?routePath=%2Fr&sessionId=sess-e'),
+    )).json();
+    assert.equal(found.binding.subject, 'subject-bob');
+  });
+
+  await check('memory bind rebinds an expired owner instead of conflicting', async () => {
+    const store = new MemorySessionStore();
+    const staleNow = Date.now() - SESSION_TTL_MS - 1000;
+    assert.equal((await store.bind('/r', 'https://up/mcp', 'sess-m', ALICE, staleNow)).ok, true);
+    const result = await store.bind('/r', 'https://up/mcp', 'sess-m', BOB);
+    assert.equal(result.ok, true, 'expired owner must not produce a conflict');
+    const found = await store.lookup('/r', 'sess-m');
+    assert.equal(found?.subject, 'subject-bob');
+  });
+
+  await check('resolveSessionStore: binding wins, explicit opt-in for memory, denied otherwise', async () => {
+    // No binding and no opt-in: the denied store. Session operations fail
+    // closed (the proxy turns these into 503) — production can never
+    // silently select the per-isolate fallback.
+    const denied = resolveSessionStore({});
+    assert.ok(denied instanceof DeniedSessionStore);
+    await assert.rejects(() => denied.lookup('/r', 's'));
+    await assert.rejects(() => denied.bind('/r', 'https://up/mcp', 's', { subject: 'x' }));
+    // Release is a no-op (nothing could have been bound).
+    await denied.release('/r', 's');
+
+    // Explicit opt-in selects the single-isolate memory store.
+    assert.equal(resolveSessionStore({ GATEWAY_ALLOW_MEMORY_SESSIONS: 'true' }), memorySessionStore);
+    assert.equal(resolveSessionStore({ GATEWAY_ALLOW_MEMORY_SESSIONS: 'false' }) instanceof DeniedSessionStore, true);
+
+    // A Durable Object namespace binding wins over everything.
+    const fakeNamespace = {
+      idFromName: () => 'shared',
+      get: () => ({ fetch: async () => new Response('{}', { status: 200 }) }),
+    };
+    assert.ok(resolveSessionStore({ SESSION_REGISTRY: fakeNamespace }) instanceof RemoteSessionStore);
+    assert.ok(resolveSessionStore({
+      SESSION_REGISTRY: fakeNamespace,
+      GATEWAY_ALLOW_MEMORY_SESSIONS: 'true',
+    }) instanceof RemoteSessionStore);
   });
 
   console.log(`✅ test-gateway-sessions: ${passed} checks passed`);

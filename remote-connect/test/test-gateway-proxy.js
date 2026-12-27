@@ -54,6 +54,8 @@ const ROUTE_AUD = {
   '/sse-bad-route': 'aud-sse-bad',
   '/sse-priming': 'aud-sse-priming',
   '/builtin-origin': 'aud-builtin-origin',
+  '/split-route': 'aud-split',
+  '/cr-route': 'aud-cr',
 };
 
 /** Start the unrelated local MCP upstream + JWKS endpoint. */
@@ -106,6 +108,63 @@ function startUpstream() {
         }
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         res.end(`event: message\r\ndata: ${payload}\r\n\r\n`);
+        return;
+      }
+
+      if (req.url === '/sse-split' || req.url === '/sse-cr') {
+        // A fresh initialize gets a session id so the GET-resume leg of the
+        // test can bind; everything else streams multi-event SSE.
+        let initMessage = null;
+        try {
+          initMessage = JSON.parse(body);
+        } catch {
+          initMessage = null;
+        }
+        if (req.method === 'POST' && initMessage?.method === 'initialize' && !req.headers['mcp-session-id']) {
+          sessionCounter += 1;
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'mcp-session-id': `sess-split-${sessionCounter}`,
+          });
+          res.end(JSON.stringify({
+            jsonrpc: '2.0',
+            id: initMessage.id ?? null,
+            result: {
+              protocolVersion: '2025-06-18',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'unrelated-local-mcp', version: '9.9.9' },
+            },
+          }));
+          return;
+        }
+        // Multi-event SSE written byte-by-byte so chunks split at every
+        // byte boundary: /sse-split uses CRLF, /sse-cr uses lone CR endings.
+        const term = req.url === '/sse-split' ? '\r\n' : '\r';
+        const events = [
+          `event: message${term}data: ${JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'notifications/progress',
+            params: { progress: 1 },
+          })}${term}${term}`,
+          `event: message${term}data: ${JSON.stringify({
+            jsonrpc: '2.0',
+            id: 7,
+            result: { tools },
+          })}${term}${term}`,
+        ].join('');
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const bytes = [...Buffer.from(events, 'utf8')];
+        let index = 0;
+        const step = () => {
+          if (index >= bytes.length) {
+            res.end();
+            return;
+          }
+          res.write(Buffer.from([bytes[index]]));
+          index += 1;
+          setTimeout(step, 0);
+        };
+        step();
         return;
       }
 
@@ -275,12 +334,29 @@ function makeEnv(upstreamPort, routeOverrides = {}) {
       upstream: 'builtin',
       allowedPrincipals: ['@revrebel.io'],
     },
+    {
+      path: '/split-route',
+      aud: ROUTE_AUD['/split-route'],
+      upstream: `http://127.0.0.1:${upstreamPort}/sse-split`,
+      allowedPrincipals: ['@revrebel.io'],
+      allowedTools: ['echo_*'],
+    },
+    {
+      path: '/cr-route',
+      aud: ROUTE_AUD['/cr-route'],
+      upstream: `http://127.0.0.1:${upstreamPort}/sse-cr`,
+      allowedPrincipals: ['@revrebel.io'],
+      allowedTools: ['echo_*'],
+    },
     ...Object.values(routeOverrides),
   ];
   return {
     ACCESS_ISSUER_URL: ISSUER,
     ACCESS_JWKS_URL: `http://127.0.0.1:${upstreamPort}/certs`,
     GATEWAY_ROUTES_JSON: JSON.stringify(routes),
+    // Explicit opt-in for the single-isolate memory fallback (production
+    // binds the SESSION_REGISTRY Durable Object instead).
+    GATEWAY_ALLOW_MEMORY_SESSIONS: 'true',
   };
 }
 
@@ -623,7 +699,8 @@ async function runTests() {
     assert.equal(filtered.status, 200);
     assert.match(filtered.headers.get('content-type') ?? '', /text\/event-stream/);
     const sseText = await filtered.text();
-    const dataLine = sseText.split('\r\n').find((line) => line.startsWith('data: '));
+    // The shared incremental parser normalizes line endings to LF.
+    const dataLine = sseText.split(/\r?\n/).find((line) => line.startsWith('data: '));
     assert.ok(dataLine, 'SSE data line missing');
     const parsed = JSON.parse(dataLine.slice('data: '.length));
     const names = parsed.result.tools.map((tool) => tool.name);
@@ -654,6 +731,83 @@ async function runTests() {
     assert.equal(dataLines.length, 1);
     const parsed = JSON.parse(dataLines[0].slice(6));
     assert.deepEqual(parsed.result.tools.map((tool) => tool.name), ['echo_alpha', 'echo_beta']);
+  });
+
+  await check('filters split-chunk SSE streams (CRLF across chunk boundaries)', async () => {
+    const toolsList = { jsonrpc: '2.0', id: 40, method: 'tools/list' };
+
+    // Buffered leg: POST tools/list over the byte-split CRLF stream.
+    const posted = await post(
+      '/split-route',
+      toolsList,
+      { 'Cf-Access-Jwt-Assertion': token('/split-route') },
+      env,
+    );
+    assert.equal(posted.status, 200);
+    const postedText = await posted.text();
+    assert.ok(!postedText.includes('linear_delete'), 'denied tool leaked through split CRLF chunks');
+    assert.ok(postedText.includes('echo_alpha') && postedText.includes('echo_beta'));
+    assert.ok(postedText.includes('notifications/progress'), 'non-tool events must survive filtering');
+
+    // Streaming leg: GET resume over the same byte-split stream.
+    const init = await post(
+      '/split-route',
+      INITIALIZE,
+      { 'Cf-Access-Jwt-Assertion': token('/split-route') },
+      env,
+    );
+    const session = init.headers.get('mcp-session-id');
+    assert.ok(session);
+    const resumed = await get(
+      '/split-route',
+      {
+        'Cf-Access-Jwt-Assertion': token('/split-route'),
+        'Mcp-Session-Id': session,
+        'Last-Event-ID': '7',
+      },
+      env,
+    );
+    assert.equal(resumed.status, 200);
+    const resumedText = await resumed.text();
+    assert.ok(!resumedText.includes('linear_delete'), 'denied tool leaked through the streamed split');
+    assert.ok(resumedText.includes('echo_alpha') && resumedText.includes('echo_beta'));
+    assert.ok(resumedText.includes('notifications/progress'), 'non-tool events must survive streamed filtering');
+  });
+
+  await check('filters CR-only line endings', async () => {
+    const posted = await post(
+      '/cr-route',
+      { jsonrpc: '2.0', id: 41, method: 'tools/list' },
+      { 'Cf-Access-Jwt-Assertion': token('/cr-route') },
+      env,
+    );
+    assert.equal(posted.status, 200);
+    const postedText = await posted.text();
+    assert.ok(!postedText.includes('linear_delete'), 'denied tool leaked through CR-only endings');
+    assert.ok(postedText.includes('echo_alpha') && postedText.includes('echo_beta'));
+    assert.ok(postedText.includes('notifications/progress'));
+
+    const init = await post(
+      '/cr-route',
+      INITIALIZE,
+      { 'Cf-Access-Jwt-Assertion': token('/cr-route') },
+      env,
+    );
+    const session = init.headers.get('mcp-session-id');
+    assert.ok(session);
+    const resumed = await get(
+      '/cr-route',
+      {
+        'Cf-Access-Jwt-Assertion': token('/cr-route'),
+        'Mcp-Session-Id': session,
+        'Last-Event-ID': '7',
+      },
+      env,
+    );
+    assert.equal(resumed.status, 200);
+    const resumedText = await resumed.text();
+    assert.ok(!resumedText.includes('linear_delete'), 'denied tool leaked through streamed CR-only endings');
+    assert.ok(resumedText.includes('echo_alpha'));
   });
 
   await check('filters resumed GET replays by route policy', async () => {

@@ -71,10 +71,14 @@ export class SessionRegistryDO {
       const key = storageKey(routePath, sessionId);
       const existing = await this.state.storage.get<SessionBinding>(key);
       if (existing) {
-        if (existing.subject !== subject) {
+        // Apply the TTL before comparing ownership: an abandoned expired
+        // binding must not block a valid re-initialization when the
+        // upstream reuses the id.
+        if (Date.now() - existing.createdAt > SESSION_TTL_MS) {
+          await this.state.storage.delete(key);
+        } else if (existing.subject !== subject) {
           return json(409, { ok: false, reason: 'conflict' });
-        }
-        if (existing.routePath !== routePath || existing.upstreamUrl !== upstreamUrl) {
+        } else if (existing.routePath !== routePath || existing.upstreamUrl !== upstreamUrl) {
           await this.state.storage.delete(key);
         } else {
           return json(200, { ok: true });

@@ -4,20 +4,32 @@ compatibility_date = "2026-12-17"
 
 main = "src/worker/index.ts"
 
-[env.development]
-alias = "localhost"
-
 # Durable session-binding authority (SYS-13): sessions/resume survive
-# isolate eviction. Without this binding the gateway falls back to an
-# explicit single-isolate memory store (dev/tests only — sessions then fail
-# closed across isolates).
+# isolate eviction. Named environments do NOT inherit top-level bindings
+# (Cloudflare Durable Objects / environments reference), so the binding is
+# declared for the default environment and for every named environment.
+# Without a binding the gateway requires GATEWAY_ALLOW_MEMORY_SESSIONS=true
+# to use the single-isolate dev/test fallback; otherwise session operations
+# fail closed (503) — production can never silently select the fallback.
 [[durable_objects.bindings]]
 name = "SESSION_REGISTRY"
 class_name = "SessionRegistryDO"
 
+[[env.development.durable_objects.bindings]]
+name = "SESSION_REGISTRY"
+class_name = "SessionRegistryDO"
+
+[[env.production.durable_objects.bindings]]
+name = "SESSION_REGISTRY"
+class_name = "SessionRegistryDO"
+
+# Migrations are worker-scoped, not environment-scoped.
 [[migrations]]
 tag = "v1"
 new_classes = ["SessionRegistryDO"]
+
+[env.development]
+alias = "localhost"
 
 [env.production]
 

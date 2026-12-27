@@ -93,10 +93,13 @@ export class MemorySessionStore implements SessionStore {
     const mapKey = key(routePath, sessionId);
     const existing = this.bindings.get(mapKey);
     if (existing) {
-      if (existing.subject !== principal.subject) {
+      // Apply the TTL before comparing ownership (mirrors the DO authority):
+      // an abandoned expired binding must not block a valid re-bind.
+      if (now - existing.createdAt > SESSION_TTL_MS) {
+        this.bindings.delete(mapKey);
+      } else if (existing.subject !== principal.subject) {
         return { ok: false, reason: 'conflict' };
-      }
-      if (existing.routePath !== routePath || existing.upstreamUrl !== upstreamUrl) {
+      } else if (existing.routePath !== routePath || existing.upstreamUrl !== upstreamUrl) {
         this.bindings.delete(mapKey);
       } else {
         return { ok: true };

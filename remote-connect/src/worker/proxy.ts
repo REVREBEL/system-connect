@@ -232,72 +232,55 @@ async function filterToolsListJson(response: Response, route: RoutePolicy): Prom
  * returned with the `data:` prefix and optional single space normalized
  * away. Comment/`id`/`event`/`retry` lines are preserved verbatim.
  */
-function splitSseBlock(block: string): { otherLines: string[]; dataLines: string[]; data: string } {
+function splitSseBlock(block: string): {
+  otherLines: string[];
+  dataLinesRaw: string[];
+  data: string;
+} {
   const otherLines: string[] = [];
-  const dataLines: string[] = [];
-  // Buffered blocks keep their original CRLFs; the stream filter's buffer
-  // is normalized to LF — splitting on either terminator handles both.
-  for (const line of block.split(/\r?\n/)) {
+  const dataLinesRaw: string[] = [];
+  const dataValues: string[] = [];
+  // Buffered blocks keep their original line endings; the stream filter's
+  // buffer is normalized to LF — splitting on any SSE terminator handles both.
+  for (const line of block.split(/\r\n|\r|\n/)) {
     if (line.startsWith('data:')) {
-      dataLines.push(line.slice(5).replace(/^ /, ''));
+      dataLinesRaw.push(line);
+      dataValues.push(line.slice(5).replace(/^ /, ''));
     } else {
       otherLines.push(line);
     }
   }
-  return { otherLines, dataLines, data: dataLines.join('\n') };
+  return { otherLines, dataLinesRaw, data: dataValues.join('\n') };
 }
 
 /**
- * Buffered filter for a POST `tools/list` response carried as SSE. The
- * stream is short (a single discovery answer), so it is buffered, every
- * non-empty `data:` payload must parse, and tool lists are filtered. Empty
- * `data:` payloads — the priming frames MCP 2025-11-25 recommends — pass
- * through untouched. Anything else unexpected fails closed: an unparseable
- * discovery body must not advertise tools the route policy denies.
+ * Filter a POST `tools/list` response carried as SSE. One parser for both
+ * directions: the response body is piped through the same incremental
+ * `createSsePolicyStream` used for GET/resume streams (chunk-safe
+ * normalization of CRLF/CR/LF, correct handling of blank and priming
+ * events), then buffered — a discovery answer is short. A malformed
+ * policy-bearing payload terminates the stream, which fails closed here as
+ * 502 rather than forwarding an unfiltered discovery body.
  */
 async function filterToolsListSse(response: Response, route: RoutePolicy): Promise<Response> {
-  const text = await response.text();
-  const blocks = text.split(/\r?\n\r?\n/);
-  const outBlocks: string[] = [];
-
-  for (const block of blocks) {
-    if (block.length === 0) {
-      outBlocks.push(block);
-      continue;
-    }
-    const { otherLines, dataLines, data } = splitSseBlock(block);
-    if (dataLines.length === 0 || data.trim().length === 0) {
-      // No payload (priming frame, comment-only or id-only event): keep as-is.
-      outBlocks.push(block);
-      continue;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(data);
-    } catch {
-      // Fail closed: cannot prove this payload carries no denied tools.
-      return jsonResponse(502, {
-        error: 'tools_policy_unenforceable',
-        error_description: 'Upstream tools/list SSE payload could not be validated against the route tool policy',
-      });
-    }
-    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-      const replacement = filterToolsInMessage(route, parsed as Record<string, unknown>);
-      if (replacement) {
-        outBlocks.push([...otherLines, `data: ${JSON.stringify(replacement)}`].join('\r\n'));
-        continue;
-      }
-    }
-    outBlocks.push([...otherLines, ...dataLines.map((line) => `data: ${line}`)].join('\r\n'));
+  if (!response.body) return response;
+  let text: string;
+  try {
+    text = await new Response(
+      response.body.pipeThrough(createSsePolicyStream(route)),
+    ).text();
+  } catch {
+    return jsonResponse(502, {
+      error: 'tools_policy_unenforceable',
+      error_description: 'Upstream tools/list SSE payload could not be validated against the route tool policy',
+    });
   }
-
   const headers = filterUpstreamHeaders(response);
   headers.delete('content-length');
   headers.delete('content-encoding');
   headers.set('content-type', 'text/event-stream');
-  const body = outBlocks.join('\r\n\r\n');
-  headers.set('content-length', String(new TextEncoder().encode(body).length));
-  return new Response(body, {
+  headers.set('content-length', String(new TextEncoder().encode(text).length));
+  return new Response(text, {
     status: response.status,
     statusText: response.statusText,
     headers,
@@ -318,10 +301,14 @@ export function createSsePolicyStream(route: RoutePolicy): TransformStream<Uint8
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let buffer = '';
+  // A '\r' at a chunk boundary may begin a CRLF pair whose '\n' arrives in
+  // the next chunk. It is held here (pendingCR) until resolved, so
+  // normalization never misses a split delimiter.
+  let pendingCR = false;
 
-  const processBlock = (block: string, controller: TransformStreamDefaultController<Uint8Array>): void => {
-    const { otherLines, dataLines, data } = splitSseBlock(block);
-    if (dataLines.length > 0 && data.trim().length > 0) {
+  const emitBlock = (block: string, controller: TransformStreamDefaultController<Uint8Array>): void => {
+    const { otherLines, dataLinesRaw, data } = splitSseBlock(block);
+    if (dataLinesRaw.length > 0 && data.trim().length > 0) {
       let parsed: unknown;
       let parsedOk = true;
       try {
@@ -329,7 +316,13 @@ export function createSsePolicyStream(route: RoutePolicy): TransformStream<Uint8
       } catch {
         parsedOk = false;
       }
-      if (parsedOk && typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      if (!parsedOk) {
+        // Fail closed: a malformed discovery payload must never pass
+        // through unfiltered. Terminate the stream.
+        controller.error(new Error('Malformed SSE data payload in policy-filtered stream'));
+        return;
+      }
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
         const replacement = filterToolsInMessage(route, parsed as Record<string, unknown>);
         if (replacement) {
           const out = [...otherLines, `data: ${JSON.stringify(replacement)}`].join('\n');
@@ -338,28 +331,48 @@ export function createSsePolicyStream(route: RoutePolicy): TransformStream<Uint8
         }
       }
     }
-    // Unfiltered (or non-message) event: re-emit verbatim.
-    const out = [...otherLines, ...dataLines.map((line) => `data: ${line}`)].join('\n');
+    // Unfiltered (or non-message) event: re-emit verbatim, original data
+    // lines untouched — priming frames (`id:` + empty `data:`) included.
+    const out = [...otherLines, ...dataLinesRaw].join('\n');
     controller.enqueue(encoder.encode(`${out}\n\n`));
+  };
+
+  // Normalize line endings across chunk boundaries (CRLF pairs and lone CRs
+  // are both SSE line terminators), then split complete event blocks.
+  const feed = (text: string, controller: TransformStreamDefaultController<Uint8Array>): void => {
+    if (pendingCR) {
+      // The held '\r' is a line terminator either way; if the next chunk
+      // starts with '\n', the CRLF pair is complete and the '\n' is consumed.
+      buffer += '\n';
+      if (text.startsWith('\n')) text = text.slice(1);
+      pendingCR = false;
+    }
+    if (text.endsWith('\r')) {
+      pendingCR = true;
+      text = text.slice(0, -1);
+    }
+    buffer += text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    let separator = buffer.indexOf('\n\n');
+    while (separator >= 0) {
+      const block = buffer.slice(0, separator);
+      buffer = buffer.slice(separator + 2);
+      if (block.trim().length > 0) {
+        emitBlock(block, controller);
+      }
+      separator = buffer.indexOf('\n\n');
+    }
   };
 
   return new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
-      buffer += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, '\n');
-      let separator = buffer.indexOf('\n\n');
-      while (separator >= 0) {
-        const block = buffer.slice(0, separator);
-        buffer = buffer.slice(separator + 2);
-        if (block.trim().length > 0) {
-          processBlock(block, controller);
-        }
-        separator = buffer.indexOf('\n\n');
-      }
+      feed(decoder.decode(chunk, { stream: true }), controller);
     },
     flush(controller) {
-      buffer += decoder.decode();
+      const rest = decoder.decode();
+      if (rest.length > 0) feed(rest, controller);
+      if (pendingCR) buffer += '\n';
       if (buffer.trim().length > 0) {
-        processBlock(buffer, controller);
+        emitBlock(buffer, controller);
       }
     },
   });
@@ -578,8 +591,13 @@ export async function proxyMcpRequest(input: ProxyRequest): Promise<Response> {
     && upstreamResponse.status >= 200 && upstreamResponse.status < 300) {
     try {
       await input.store.release(route.path, clientSessionId);
-    } catch {
-      // Best-effort: a released-late binding expires via TTL regardless.
+    } catch (error) {
+      // Best-effort: the binding expires via TTL regardless, but a release
+      // failure must be visible in logs, never silent.
+      console.error(
+        '[gateway] session release failed:',
+        error instanceof Error ? error.message : String(error),
+      );
     }
   }
 
