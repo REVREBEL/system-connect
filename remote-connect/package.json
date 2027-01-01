@@ -165,7 +165,7 @@
     "proxy-addr": "^2.0.8",
     "argparse": "^2.0.1",
     "nodemon": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.18"
     }
   }
 }
